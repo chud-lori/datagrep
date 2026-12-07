@@ -14,7 +14,6 @@ pub(crate) struct ColumnMeta {
 
 pub(crate) fn column_metas_for(stmt: &rusqlite::Statement<'_>) -> Vec<ColumnMeta> {
     stmt.columns()
-        .into_iter()
         .map(|col| {
             let decl = col.decl_type().map(str::to_string);
             let logical = logical_type_for_decl(decl.as_deref());
