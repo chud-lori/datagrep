@@ -15,7 +15,7 @@ datagrep-api = { path = "../datagrep-api" }
 # `value.rs`/`scan.rs` use for the BOOLEAN/DATE/TIME affinity mapping.
 # `hooks` gives us `progress_handler`, used only in `canceller.rs`/`error.rs`
 # tests to synchronize a genuine concurrent interrupt of a running step.
-rusqlite = { version = "0.37", features = ["bundled", "column_decltype", "hooks"] }
+rusqlite = { version = "0.41", features = ["bundled", "column_decltype", "hooks"] }
 
 # rt + sync only: oneshot replies from the worker thread. The worker itself is
 # a plain std::thread, not spawn_blocking.

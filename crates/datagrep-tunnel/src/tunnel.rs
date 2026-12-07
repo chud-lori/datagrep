@@ -7,7 +7,7 @@ use datagrep_api::SecretString;
 use russh::client::{self, AuthResult};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::agent::AgentIdentity;
-use russh::keys::{self, PrivateKeyWithHashAlg, PublicKey};
+use russh::keys::{self, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::ChannelStream;
 
 use crate::auth::Auth;
@@ -149,12 +149,13 @@ impl client::Handler for ProbeHandler {
 
     fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         *self
             .seen
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(server_public_key.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(server_public_key.public_key());
         async { Ok(false) }
     }
 }
@@ -301,12 +302,12 @@ impl<P: HostKeyPolicy + 'static> client::Handler for TunnelHandler<P> {
 
     fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         let host = self.host.clone();
         let port = self.port;
         let policy = self.policy.clone();
-        let key = server_public_key.clone();
+        let key = server_public_key.public_key();
         async move {
             match policy.check(&host, port, &key).await {
                 Ok(()) => Ok(true),
