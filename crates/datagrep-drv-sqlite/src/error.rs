@@ -47,7 +47,7 @@ mod tests {
 
     #[test]
     fn interrupt_maps_to_cancelled() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         let handle = conn.get_interrupt_handle();
         conn.progress_handler(
             1,
@@ -55,7 +55,8 @@ mod tests {
                 handle.interrupt();
                 false
             }),
-        );
+        )
+        .unwrap();
 
         let err = conn
             .query_row(

@@ -39,7 +39,7 @@ mod tests {
 
     #[test]
     fn cancel_aborts_a_running_step() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         let handle = Arc::new(conn.get_interrupt_handle());
         let canceller = SqliteCanceller::new(handle);
 
@@ -49,7 +49,8 @@ mod tests {
                 drop(canceller.cancel());
                 false
             }),
-        );
+        )
+        .unwrap();
 
         let err = conn
             .execute_batch(
