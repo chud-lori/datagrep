@@ -32,7 +32,7 @@ impl SavedQueryRecord {
     }
 
     pub fn is_scratch(&self) -> bool {
-        self.name.as_deref().map_or(true, str::is_empty)
+        self.name.as_deref().is_none_or(str::is_empty)
     }
 
     /// Basename shared by the `.sql` and the `.json`: a slug, or `scratch-<id>` for unnamed tabs.

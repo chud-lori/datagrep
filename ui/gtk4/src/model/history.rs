@@ -505,7 +505,7 @@ impl HistoryStore {
             let mut entries = imp.entries.borrow_mut();
             let mut dirty = imp.dirty_days.borrow_mut();
             entries.retain(|entry| {
-                let goes = connection.map_or(true, |name| entry.connection == name);
+                let goes = connection.is_none_or(|name| entry.connection == name);
                 if goes {
                     dirty.insert(entry.day_key());
                 }

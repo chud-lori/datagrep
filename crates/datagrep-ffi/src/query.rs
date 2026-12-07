@@ -303,7 +303,7 @@ impl QueryInner {
     fn cancel_report_is_pending(&self) -> bool {
         self.cancel_report
             .as_ref()
-            .map_or(true, |r| r.outcome.is_none())
+            .is_none_or(|r| r.outcome.is_none())
     }
 }
 

@@ -6,7 +6,7 @@
 name = "datagrep-gtk"
 version = "0.5.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 license = "Apache-2.0"
 description = "GTK4/libadwaita Linux front-end for datagrep: a thin client over the engine's C ABI."
 

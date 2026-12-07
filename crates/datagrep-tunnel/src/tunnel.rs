@@ -7,7 +7,7 @@ use datagrep_api::SecretString;
 use russh::client::{self, AuthResult};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::agent::AgentIdentity;
-use russh::keys::{self, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::ChannelStream;
 
 use crate::auth::Auth;
@@ -198,7 +198,7 @@ async fn authenticate_keyfile<P: HostKeyPolicy + 'static>(
         path: path.clone(),
         reason: source.to_string(),
     })?;
-    let key = PrivateKeyWithHashAlg::new(Arc::new(key), None);
+    let key = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash(handle).await);
     handle
         .authenticate_publickey(user, key)
         .await
@@ -207,6 +207,16 @@ async fn authenticate_keyfile<P: HostKeyPolicy + 'static>(
             port,
             source,
         })
+}
+
+// RSA signature hash the server accepts; SHA-1 `ssh-rsa` only when it advertises nothing better.
+async fn rsa_hash<P: HostKeyPolicy + 'static>(
+    handle: &client::Handle<TunnelHandler<P>>,
+) -> Option<HashAlg> {
+    match handle.best_supported_rsa_hash().await {
+        Ok(Some(hash)) => hash,
+        _ => Some(HashAlg::Sha512),
+    }
 }
 
 async fn authenticate_agent<P: HostKeyPolicy + 'static>(
@@ -228,12 +238,13 @@ async fn authenticate_agent<P: HostKeyPolicy + 'static>(
                 reason: source.to_string(),
             })?;
 
+    let rsa_hash = rsa_hash(handle).await;
     for identity in identities {
         let AgentIdentity::PublicKey { key, .. } = identity else {
             continue;
         };
         match handle
-            .authenticate_publickey_with(user, key, None, &mut agent)
+            .authenticate_publickey_with(user, key, rsa_hash, &mut agent)
             .await
         {
             Ok(AuthResult::Success) => return Ok(()),

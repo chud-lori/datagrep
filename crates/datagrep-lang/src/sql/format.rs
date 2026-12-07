@@ -235,7 +235,7 @@ impl<'a> Writer<'a> {
         if !self.out.is_empty() {
             self.out.push('\n');
         }
-        self.out.extend(std::iter::repeat(' ').take(indent));
+        self.out.extend(std::iter::repeat_n(' ', indent));
         self.line_indent = indent;
     }
 
