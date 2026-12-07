@@ -111,11 +111,12 @@ PLIST
 printf 'APPL????' > "${APP}/Contents/PkgInfo"
 
 # Ad-hoc signing keys keychain ACLs on the cdhash, so every rebuild re-prompts; prefer a stable identity.
-# Make one in Keychain Access (Self Signed Root, Code Signing) named datagrep-dev, or set DATAGREP_SIGN_IDENTITY.
+# Create it once with scripts/macos-signing-cert.sh, or set DATAGREP_SIGN_IDENTITY.
 SIGN_IDENTITY="${DATAGREP_SIGN_IDENTITY:-datagrep-dev}"
 if command -v codesign >/dev/null 2>&1; then
   SIGN_AS="-"
-  if security find-identity -v -p codesigning 2>/dev/null | grep -qF "${SIGN_IDENTITY}"; then
+  # No -v: it hides self-signed identities, which macOS reports as untrusted.
+  if security find-identity -p codesigning 2>/dev/null | grep -qF "\"${SIGN_IDENTITY}\""; then
     SIGN_AS="${SIGN_IDENTITY}"
   fi
   # The bundle is signed without --deep, so nested helpers must be signed first.
