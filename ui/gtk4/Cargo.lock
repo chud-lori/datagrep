@@ -891,6 +891,7 @@ dependencies = [
  "datagrep-lang",
  "futures-util",
  "mongodb",
+ "serde_json",
  "thiserror",
  "tokio",
  "tracing",
