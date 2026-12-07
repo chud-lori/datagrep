@@ -25,3 +25,4 @@ ui/gtk4/target/
 
 # sidecar engine binaries built locally
 /sidecar/bin/
+*.p12
