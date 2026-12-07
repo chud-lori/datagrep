@@ -211,7 +211,7 @@ impl FilterBar {
         let needs_value = move |selected: u32| {
             operators
                 .get(selected as usize)
-                .map_or(true, |o| o.needs_value)
+                .is_none_or(|o| o.needs_value)
         };
         value.set_visible(needs_value(op.selected()));
         let shown = value.clone();

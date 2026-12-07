@@ -335,7 +335,7 @@ async fn columns(
 ) -> Result<Vec<Column>, String> {
     let matches = |o: &Object, r: &TableRef| {
         o.name.eq_ignore_ascii_case(&r.name)
-            && r.schema.as_deref().map_or(true, |s| {
+            && r.schema.as_deref().is_none_or(|s| {
                 o.schema
                     .as_deref()
                     .is_some_and(|os| os.eq_ignore_ascii_case(s))

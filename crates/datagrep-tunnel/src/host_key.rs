@@ -329,7 +329,7 @@ mod tests {
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKsItM3o1/M4G5CylJPyp1dbk9q6xHchRRy+NwIdQUuw test2";
 
     fn test_key(seed: u8) -> PublicKey {
-        let s = if seed % 2 == 0 {
+        let s = if seed.is_multiple_of(2) {
             TEST_KEY_1
         } else {
             TEST_KEY_2
