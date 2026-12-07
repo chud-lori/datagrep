@@ -62,34 +62,22 @@ unmaintained = "all"
 yanked = "deny"
 
 ignore = [
-  { id = "RUSTSEC-2023-0071", reason = """
-Marvin Attack: timing sidechannel in the `rsa` crate's private-key operations.
-No fixed version exists — the fix requires constant-time modular exponentiation
-that upstream has not landed, so this is not an upgrade we can wait out.
+  { id = "RUSTSEC-2026-0543", reason = """
+chrono is unmaintained. This is an informational advisory with no patched
+version, not a vulnerability report against any chrono release.
 
-Path into our tree (there is only one):
-    datagrep-tunnel -> russh 0.62.5 -> ssh-key 0.7.0-rc.11 -> rsa
+Path into our tree (there is only one, in both lockfiles):
+    datagrep-core / -cli / -ffi -> arrow-array 59 -> chrono
 
-Exposure: `rsa` is reached only when an SSH tunnel authenticates with an
-RSA *client* key, via `authenticate_publickey` in tunnel.rs — one private-key
-signature per connection attempt. The remote host-key check is a public-key
-verification and does not touch the vulnerable code path at all, and nothing
-in datagrep ever performs RSA *decryption*, so a hostile SSH server never gets
-a decryption oracle. Marvin needs on the order of 10^4-10^6 timed private-key
-operations against attacker-chosen inputs; what a hostile jump host can
-actually collect here is one signature timing per TCP connect, over the
-network, on data it does not choose. Accepted as not practically exploitable
-in this shape.
+We never name chrono ourselves, and arrow-array 60 still depends on it, so
+there is no upgrade that drops it. Our code calls none of arrow's chrono-backed
+temporal conversions (`as_datetime`, `temporal_conversions`): dates and times
+cross the engine as raw Arrow integers. What an unmaintained chrono costs us
+is that a future bug in it will not be fixed upstream; a real advisory against
+it will still fail this gate under its own id.
 
-Mitigation available if that ever stops being true: `russh` gates this behind
-its `rsa` feature, which crates/datagrep-tunnel/Cargo.toml enables explicitly
-to match upstream defaults. Dropping the feature removes the crate from the
-graph entirely, at the cost of RSA client keys (still the default `id_rsa` on
-plenty of older machines) failing to authenticate. That is a product decision,
-not a build-config one, which is why it has not been taken unilaterally here.
-
-Review by: 2027-02-01, or immediately if `rsa` ships a fixed release, or if
-SSH tunnelling grows a code path that decrypts rather than signs.
+Review by: 2027-03-01, or immediately if arrow-rs replaces chrono or a
+RUSTSEC vulnerability (not just this notice) is filed against it.
 """ },
 ]
 
