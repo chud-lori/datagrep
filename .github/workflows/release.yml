@@ -48,6 +48,28 @@ jobs:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
 
+      # A fixed identity keeps the designated requirement stable, so keychain "Always Allow" survives updates.
+      - name: Import signing certificate
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERT_P12" ]; then
+            echo "::warning::MACOS_CERT_P12 secret not set; the app will be signed ad-hoc"
+            exit 0
+          fi
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KC_PASS=$(openssl rand -hex 16)
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASS" "$KC" >/dev/null
+          # codesign only finds identities in the search list
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+
       # build-app.sh builds the darwin/arm64 sidecars itself and signs them into Contents/Helpers.
       - name: Build app bundle (real FFI, arm64)
         run: |
@@ -57,6 +79,12 @@ jobs:
           DATAGREP_FFI=real \
           DATAGREP_FFI_LIB_DIR="${GITHUB_WORKSPACE}/target/aarch64-apple-darwin/release" \
           ./build-app.sh
+
+      - name: Show app signature
+        run: |
+          codesign -dv ui/macos/datagrep.app
+          codesign -d -r- ui/macos/datagrep.app
+          codesign --verify --deep --strict ui/macos/datagrep.app
 
       - name: Zip app
         run: |
