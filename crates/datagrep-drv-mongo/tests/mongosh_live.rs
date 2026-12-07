@@ -7,6 +7,8 @@
 //!   cargo test -p datagrep-drv-mongo --test mongosh_live -- --ignored
 //! ```
 
+use std::time::Duration;
+
 use datagrep_api::value::Value;
 use datagrep_drv_mongo::mongosh;
 
@@ -18,7 +20,7 @@ fn runs_a_refused_script_through_mongosh() {
 
     // A script with arithmetic/variables the native parser refuses on purpose.
     let script = "const floor = 35; db.users.find({age: {$gt: floor}}).toArray()";
-    let value = mongosh::run(&mongosh, &uri, script).expect("mongosh run");
+    let value = mongosh::run(&mongosh, &uri, script, Duration::from_secs(30)).expect("mongosh run");
 
     let Value::Array(rows) = value else {
         panic!("expected an array of documents, got {value:?}");

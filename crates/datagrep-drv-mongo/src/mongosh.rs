@@ -15,10 +15,13 @@
 
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use datagrep_api::value::Value;
 use datagrep_lang::mongo::error::MongoError;
@@ -38,6 +41,12 @@ const MONGOSH_BIN: &str = "mongosh.exe";
 #[cfg(not(windows))]
 const MONGOSH_BIN: &str = "mongosh";
 
+/// Matches the per-query result budget; more stdout than this kills mongosh.
+const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Kept for the failure message; the rest of stderr is drained and dropped.
+const MAX_STDERR_BYTES: u64 = 64 * 1024;
+
 /// Env var carrying the path (not the URI) of the temp file to the child.
 const URI_FILE_ENV: &str = "DATAGREP_MONGOSH_URI_FILE";
 
@@ -56,6 +65,10 @@ pub enum MongoshError {
     Spawn(std::io::Error),
     #[error("mongosh failed: {0}")]
     Failed(String),
+    #[error("mongosh did not finish within {0:?} and was stopped")]
+    Timeout(Duration),
+    #[error("mongosh output exceeded {MAX_OUTPUT_BYTES} bytes and was stopped")]
+    OutputTooLarge,
     #[error("could not read mongosh output as extended JSON: {0}")]
     Output(String),
 }
@@ -99,23 +112,96 @@ fn build_eval(script: &str) -> String {
 
 /// Runs `script` against `uri` through `mongosh` and maps its extended-JSON
 /// output onto [`Value`]. `uri` carries the credentials and is written only to
-/// a `0600` temp file — never to argv or the environment.
-pub fn run(mongosh: &Path, uri: &str, script: &str) -> Result<Value, MongoshError> {
+/// a `0600` temp file — never to argv or the environment. `mongosh` is killed
+/// when it outlives `timeout` or writes more than [`MAX_OUTPUT_BYTES`].
+pub fn run(
+    mongosh: &Path,
+    uri: &str,
+    script: &str,
+    timeout: Duration,
+) -> Result<Value, MongoshError> {
     let uri_file = TempUri::create(uri).map_err(MongoshError::TempFile)?;
 
-    let output = Command::new(mongosh)
+    let mut child = Command::new(mongosh)
         .args(["--nodb", "--quiet", "--json=relaxed", "--eval"])
         .arg(build_eval(script))
         .env(URI_FILE_ENV, &uri_file.path)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(MongoshError::Spawn)?;
 
+    let overflow = Arc::new(AtomicBool::new(false));
+    let stdout = read_stdout(child.stdout.take(), Arc::clone(&overflow));
+    let stderr = read_stderr(child.stderr.take());
+    let status = wait_or_kill(&mut child, timeout, &overflow);
     drop(uri_file);
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if overflow.load(Ordering::Relaxed) {
+        return Err(MongoshError::OutputTooLarge);
+    }
 
+    let output = std::process::Output {
+        status: status?,
+        stdout,
+        stderr,
+    };
     if !output.status.success() {
         return Err(MongoshError::Failed(describe_failure(&output)));
     }
     ejson_to_value(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn wait_or_kill(
+    child: &mut Child,
+    timeout: Duration,
+    overflow: &AtomicBool,
+) -> Result<std::process::ExitStatus, MongoshError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().map_err(MongoshError::Spawn)? {
+            return Ok(status);
+        }
+        let err = if overflow.load(Ordering::Relaxed) {
+            MongoshError::OutputTooLarge
+        } else if Instant::now() >= deadline {
+            MongoshError::Timeout(timeout)
+        } else {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
+}
+
+/// Reads up to [`MAX_OUTPUT_BYTES`]; one byte more flags `overflow` and stops
+/// reading so the child blocks on the pipe until it is killed.
+fn read_stdout(pipe: Option<ChildStdout>, overflow: Arc<AtomicBool>) -> JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = pipe {
+            let _ = pipe.take(MAX_OUTPUT_BYTES + 1).read_to_end(&mut buf);
+        }
+        if buf.len() as u64 > MAX_OUTPUT_BYTES {
+            overflow.store(true, Ordering::Relaxed);
+        }
+        buf
+    })
+}
+
+fn read_stderr(pipe: Option<ChildStderr>) -> JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = (&mut pipe).take(MAX_STDERR_BYTES).read_to_end(&mut buf);
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        }
+        buf
+    })
 }
 
 /// Maps `mongosh --json=relaxed` output onto [`Value`] by routing it through
@@ -168,9 +254,10 @@ impl TempUri {
             let path = dir.join(format!("datagrep-mongosh-{}-{n}.uri", std::process::id()));
             match create_private(&path) {
                 Ok(mut file) => {
+                    let temp = Self { path };
                     file.write_all(uri.as_bytes())?;
                     file.flush()?;
-                    return Ok(Self { path });
+                    return Ok(temp);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
@@ -292,8 +379,60 @@ mod tests {
     #[test]
     fn run_against_a_missing_binary_is_a_spawn_error() {
         let missing = Path::new("/nonexistent/datagrep/mongosh");
-        let err = run(missing, "mongodb://localhost:27017/test", "db.a.find({})").unwrap_err();
+        let err = run(
+            missing,
+            "mongodb://localhost:27017/test",
+            "db.a.find({})",
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
         assert!(matches!(err, MongoshError::Spawn(_)));
+    }
+
+    // A stand-in `mongosh` that runs `body` as a shell script.
+    #[cfg(unix)]
+    fn fake_mongosh(name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("dg-fake-{name}-{}", std::process::id()));
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_mongosh_is_killed_at_the_timeout() {
+        let fake = fake_mongosh("hang", "exec sleep 30");
+        let started = Instant::now();
+        let err = run(
+            &fake,
+            "mongodb://h/db",
+            "while (true) {}",
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+        let _ = std::fs::remove_file(&fake);
+        assert!(matches!(err, MongoshError::Timeout(_)), "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_output_is_stopped_not_buffered() {
+        let fake = fake_mongosh("flood", "exec yes '{}'");
+        let err = run(&fake, "mongodb://h/db", "x", Duration::from_secs(30)).unwrap_err();
+        let _ = std::fs::remove_file(&fake);
+        assert!(matches!(err, MongoshError::OutputTooLarge), "{err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn script_reaches_mongosh_as_one_argv_element() {
+        let fake = fake_mongosh("echo", r#"printf '%s' "$5" | tail -n 1 | sed 's/.*/"&"/'"#);
+        let script = "'; echo injected; '$(id) `id`";
+        let value = run(&fake, "mongodb://h/db", script, Duration::from_secs(10)).unwrap();
+        let _ = std::fs::remove_file(&fake);
+        assert_eq!(value, Value::Str(script.into()));
     }
 
     #[test]
