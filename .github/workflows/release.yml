@@ -208,7 +208,7 @@ jobs:
           ## macOS Gatekeeper — read this before first launch
 
           datagrep is **not notarized** (there is no Apple Developer account
-          behind this project); the app is ad-hoc signed only. If you download
+          behind this project); the app is self-signed only. If you download
           the zip with a browser, macOS quarantines it and the first launch
           shows:
 

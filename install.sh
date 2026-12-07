@@ -285,13 +285,13 @@ case ":$PATH:" in
     ;;
 esac
 
-# ---- Gatekeeper note (the app is ad-hoc signed, not notarized) ----
+# ---- Gatekeeper note (the app is self-signed, not notarized) ----
 if [ "$WANT_APP" -eq 1 ]; then
   cat <<EOF
 
 macOS Gatekeeper note — please read:
-  datagrep is NOT notarized (no Apple Developer account); the app is ad-hoc
-  signed. If macOS says on first launch:
+  datagrep is NOT notarized (no Apple Developer account); the app is
+  self-signed. If macOS says on first launch:
 
       "datagrep" Not Opened - Apple could not verify it is free of malware
       (older macOS: "the developer cannot be verified").
