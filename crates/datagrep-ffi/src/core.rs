@@ -160,9 +160,15 @@ impl CoreInner {
         name: &str,
         read_only: bool,
         req: datagrep_api::Request,
+        connected: impl FnOnce(),
     ) -> Result<QueryId, datagrep_api::DbError> {
         let session = self.api.session(id)?;
-        let lease = session.acquire().await?;
+        let started = std::time::Instant::now();
+        let lease = match session.acquire().await {
+            Ok(lease) => lease,
+            Err(e) => return Err(self.unreachable(name, e, started.elapsed()).await),
+        };
+        connected();
         self.record_server_info(name, lease.server_info());
         self.record_caps(name, lease.capabilities().flags);
         if !read_only {
@@ -180,6 +186,33 @@ impl CoreInner {
             }
         }
         self.api.queries().run(lease, req).await
+    }
+
+    // A bare "operation timed out" never says which server or that the connect step failed.
+    async fn unreachable(
+        &self,
+        name: &str,
+        err: datagrep_api::DbError,
+        waited: std::time::Duration,
+    ) -> datagrep_api::DbError {
+        use datagrep_api::DbError;
+        let detail = match &err {
+            DbError::Timeout => format!("no response after {}s", waited.as_secs()),
+            DbError::Connect(e) => e.clone(),
+            DbError::Io(e) => e.to_string(),
+            _ => return err,
+        };
+        let at = match self.saved_profile(name).await {
+            Ok(p) => match crate::ssh::target(&p.config) {
+                Ok((host, port)) if p.tunnel_id.is_some() => {
+                    format!(" at {host}:{port} through its SSH tunnel")
+                }
+                Ok((host, port)) => format!(" at {host}:{port}"),
+                Err(_) => String::new(),
+            },
+            Err(_) => String::new(),
+        };
+        DbError::Connect(format!("`{name}`{at}: {detail}. Check the network or VPN."))
     }
 
     pub(crate) async fn leased(

@@ -96,7 +96,7 @@ DatagrepQuery *datagrep_query_run(DatagrepCore *, const char *profile, const cha
 void      datagrep_query_free(DatagrepQuery *);
 void      datagrep_query_cancel(DatagrepQuery *, char **outcome_json_out);
 /* {"state":"streaming"|"parked"|"capped"|"done"|"cancelled"|"failed",
- *  "rows_loaded":u64,"elapsed_ms":u64,"error":str|null,
+ *  "rows_loaded":u64,"elapsed_ms":u64,"error":str|null,"connecting":bool,
  *  "columns":[{"name","type"}],"total_known":bool,
  *  "safety":null|{"profile","level","requires":"warn"|"authenticate",
  *                 "challenge","statements":[{"text","class","requires"}]},

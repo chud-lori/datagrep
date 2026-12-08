@@ -47,6 +47,7 @@ struct QueryShared {
 struct QueryInner {
     qid: Option<QueryId>,
     start_error: Option<String>,
+    connecting: bool,
     phase: Option<StorePhase>,
     rows: u64,
     columns: Vec<(String, String)>,
@@ -158,7 +159,10 @@ pub unsafe extern "C" fn datagrep_query_run(
             core,
             profile: profile.clone(),
             started: Instant::now(),
-            inner: Mutex::new(QueryInner::default()),
+            inner: Mutex::new(QueryInner {
+                connecting: true,
+                ..QueryInner::default()
+            }),
             progress: Mutex::new(ProgressHook {
                 cb: None,
                 ctx: std::ptr::null_mut(),
@@ -217,7 +221,16 @@ async fn drive(shared: Arc<QueryShared>, profile: String, sql: String) {
 
     let qid = match shared
         .core
-        .run_request(id, &profile, read_only, request_for(last, read_only))
+        .run_request(
+            id,
+            &profile,
+            read_only,
+            request_for(last, read_only),
+            || {
+                shared.lock().connecting = false;
+                shared.notify();
+            },
+        )
         .await
     {
         Ok(qid) => qid,
@@ -398,7 +411,10 @@ async fn run_to_completion(
 ) -> Result<(), String> {
     let qid = shared
         .core
-        .run_request(id, profile, read_only, request_for(sql, read_only))
+        .run_request(id, profile, read_only, request_for(sql, read_only), || {
+            shared.lock().connecting = false;
+            shared.notify();
+        })
         .await
         .map_err(|e| refusal(shared, id, e))?;
 
@@ -663,6 +679,7 @@ pub unsafe extern "C" fn datagrep_query_status_json(
                 ),
                 "elapsed_ms": elapsed_ms,
                 "error": error,
+                "connecting": inner.connecting && error.is_none(),
                 "columns": inner
                     .columns
                     .iter()
