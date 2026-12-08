@@ -313,7 +313,7 @@ fn str_value<'a>(config: &'a ConnectionConfig, key: &str) -> Option<&'a str> {
 }
 
 // The far end the tunnel must reach, read from the engine's own config.
-fn target(config: &ConnectionConfig) -> Result<(String, u16), String> {
+pub(crate) fn target(config: &ConnectionConfig) -> Result<(String, u16), String> {
     if let Some(hosts) = str_value(config, "hosts") {
         if matches!(config.values.get("srv"), Some(ConfigValue::Bool(true))) {
             return Err(

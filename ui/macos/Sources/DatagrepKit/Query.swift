@@ -27,11 +27,13 @@ public struct QueryStatus: Sendable {
     public let editable: EditableResult?
     /// Non-null only when the ladder refused this statement, which means nothing was sent.
     public let safety: SafetyDecision?
+    /// True until the engine has a connection to run on.
+    public let connecting: Bool
 
     public init(
         state: QueryState, rowsLoaded: UInt64, elapsedMs: UInt64, error: String?,
         columns: [ColumnSpec], totalKnown: Bool, editable: EditableResult? = nil,
-        safety: SafetyDecision? = nil
+        safety: SafetyDecision? = nil, connecting: Bool = false
     ) {
         self.state = state
         self.rowsLoaded = rowsLoaded
@@ -41,6 +43,7 @@ public struct QueryStatus: Sendable {
         self.totalKnown = totalKnown
         self.editable = editable
         self.safety = safety
+        self.connecting = connecting
     }
 
     public static let empty = QueryStatus(
@@ -107,7 +110,8 @@ public final class DatagrepQueryHandle: @unchecked Sendable {
             columns: cols,
             totalKnown: d["total_known"] as? Bool ?? false,
             editable: EditableResult.decode(d["editable"]),
-            safety: SafetyDecision.decode(d["safety"]))
+            safety: SafetyDecision.decode(d["safety"]),
+            connecting: d["connecting"] as? Bool ?? false)
     }
 
     public func cancel() -> String? {

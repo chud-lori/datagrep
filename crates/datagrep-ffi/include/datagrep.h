@@ -220,6 +220,7 @@ void datagrep_query_cancel(DatagrepQuery*, char** outcome_json_out);
 // {"state":"streaming"|"parked"|"capped"|"done"|"cancelled"|"failed",
 //  "rows_loaded":u64,"affected_rows":u64|null,"elapsed_ms":u64,
 //  "error":string|null,
+//  "connecting":bool,                      // true until the engine has a connection
 //  "read_only": null | {"enforcement":"server"|"client"|"none",
 //                       "server_confirmed":bool},   // see datagrep_connection_info_json
 //  "columns":[{"name":..,"type":..}],"total_known":bool,

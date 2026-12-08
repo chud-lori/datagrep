@@ -1425,6 +1425,9 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Set while the status bar says "connecting to"; cleared once the engine has a connection.
+    private var connectingTo: String?
+
     private func send(sql: String, profile: String) {
         guard let core else { return }
         lastSent = (sql, profile)
@@ -1432,7 +1435,8 @@ final class AppModel: ObservableObject {
         selectProfile(profile, scopeEditors: false)
         resultProfile = profile
         results.allowsEditing = !safety(for: profile).readOnly
-        message = "running on \(profile)…"
+        message = "connecting to \(profile)…"
+        connectingTo = profile
         isError = false
         history.executionStarted(sql: sql, connection: profile, engine: driverID(for: profile))
         state = .streaming
@@ -1445,6 +1449,7 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.state = .failed
+                    self.connectingTo = nil
                     self.message = "\(error)"
                     self.isError = true
                     // Nothing ran, so nothing is owned: drop the previous handle too.
@@ -1483,6 +1488,10 @@ final class AppModel: ObservableObject {
         state = status.state
         if !status.state.isTerminal, status.rowsLoaded != rowsLoaded {
             progressPhase = progressPhase >= 0.999 ? 0 : min(1, progressPhase + 0.14)
+        }
+        if let profile = connectingTo, !status.connecting {
+            connectingTo = nil
+            if message == "connecting to \(profile)…" { message = "running on \(profile)…" }
         }
         rowsLoaded = status.rowsLoaded
         totalKnown = status.totalKnown
