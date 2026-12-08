@@ -14,7 +14,7 @@ import (
 	"github.com/chud-lori/datagrep/sidecar/common/wire"
 )
 
-const version = "0.5.3"
+const version = "0.5.4"
 
 type engine struct{}
 
