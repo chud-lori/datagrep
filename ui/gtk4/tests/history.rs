@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use datagrep_gtk::model::history::{day_key, hash_text, normalise, now_ms, HistoryStore};
 use datagrep_gtk::{HistoryEntry, HistoryFilter, Outcome, QueryStatus, Retention};
@@ -8,19 +9,29 @@ use datagrep_gtk::{HistoryEntry, HistoryFilter, Outcome, QueryStatus, Retention}
 /// (`JSONEncoder.sortedKeys`) stores write it.
 const QT_LINE: &str = r#"{"connection":"prod","durationMs":42,"engine":"postgres","id":"7b6f6c1e-0000-4000-8000-000000000001","outcome":"ok","rowCount":12,"runCount":1,"sql":"SELECT 1","startedAtMs":START,"textHash":"HASH"}"#;
 
+// Scheduling a flush briefly acquires glib's global default context, so two stores recording at once panic.
+static ONE_STORE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 struct Fixture {
     dir: PathBuf,
+    _serial: MutexGuard<'static, ()>,
 }
 
 impl Fixture {
     fn new(tag: &str) -> Self {
+        let serial = ONE_STORE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!(
             "datagrep-gtk-history-{}-{}",
             std::process::id(),
             tag
         ));
         let _ = fs::remove_dir_all(&dir);
-        Self { dir }
+        Self {
+            dir,
+            _serial: serial,
+        }
     }
 
     fn store(&self) -> HistoryStore {
