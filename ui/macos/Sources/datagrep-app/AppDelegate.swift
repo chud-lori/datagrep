@@ -304,7 +304,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             } else if let newer {
                 alert.messageText = "datagrep \(UpdateCheck.normalize(newer.version)) is available"
                 alert.informativeText =
-                    "You are running \(UpdateCheck.shared.currentVersion). Updates are never downloaded or installed automatically — the notice at the bottom of the window links to the release."
+                    "You are running \(UpdateCheck.shared.currentVersion). Update installs it and relaunches datagrep."
+                alert.addButton(withTitle: "Update")
+                alert.addButton(withTitle: "Later")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    UpdateInstaller.shared.install(newer)
+                }
+                return
             } else {
                 alert.messageText = "datagrep is up to date"
                 alert.informativeText = "You are running \(UpdateCheck.shared.currentVersion)."
