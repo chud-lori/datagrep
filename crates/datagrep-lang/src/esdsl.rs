@@ -216,7 +216,7 @@ fn scan_string(bytes: &[u8], start: usize) -> usize {
     len
 }
 
-// Mirror of READ_ONLY_POST_ENDPOINTS in datagrep-drv-elasticsearch — keep the two tables in sync.
+// POST endpoints that only read; `_mapping` is absent because POST to it writes the mapping.
 const READ_ACTIONS: &[&str] = &[
     "_search",
     "_msearch",
@@ -281,13 +281,69 @@ const WRITE_ACTIONS: &[&str] = &[
     "_reindex",
 ];
 
+// The path of a request target, or `None` when the HTTP layer could send a different path than the text shows.
+pub fn request_path(target: &str) -> Option<&str> {
+    if target
+        .bytes()
+        .any(|b| matches!(b, b'#' | b'\\') || b.is_ascii_control())
+    {
+        return None;
+    }
+    let path = target.split('?').next().unwrap_or(target);
+    let lower = path.to_ascii_lowercase();
+    if ["%2e", "%2f", "%5c"].iter().any(|enc| lower.contains(enc)) {
+        return None;
+    }
+    let inner = path.strip_prefix('/').unwrap_or(path);
+    let inner = inner.strip_suffix('/').unwrap_or(inner);
+    if !inner.is_empty()
+        && inner
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return None;
+    }
+    Some(path)
+}
+
+// Single source of truth for "this request only reads", shared with the driver's read-only mode.
+pub fn is_read_request(method: &str, target: &str) -> bool {
+    let Some(path) = request_path(target) else {
+        return false;
+    };
+    if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+        return true;
+    }
+    if !method.eq_ignore_ascii_case("POST") {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let is_target = |s: &str| !s.starts_with('_') || s == "_all";
+    let (action, rest) = match segments.as_slice() {
+        [action, rest @ ..] if READ_ACTIONS.contains(action) => (*action, rest),
+        [index, action, rest @ ..] if is_target(index) && READ_ACTIONS.contains(action) => {
+            (*action, rest)
+        }
+        _ => return false,
+    };
+    matches!(
+        (action, rest),
+        (_, [])
+            | ("_validate", ["query"])
+            | ("_search", ["scroll" | "template"])
+            | ("_msearch", ["template"])
+            | ("_explain" | "_termvectors", [_])
+    )
+}
+
 fn classify(stmt: &str) -> StatementClass {
-    let Some((method, path)) = parse_request_line(stmt) else {
+    let Some((method, target)) = parse_request_line(stmt) else {
         return StatementClass::Unknown;
     };
-
-    // GET/HEAD are always reads.
-    if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+    let Some(path) = request_path(target) else {
+        return StatementClass::Unknown;
+    };
+    if is_read_request(method, target) {
         return StatementClass::Read;
     }
 
@@ -298,10 +354,6 @@ fn classify(stmt: &str) -> StatementClass {
         .collect();
     let has = |set: &[&str]| segments.iter().any(|s| set.contains(s));
 
-    // A POST to a read endpoint (`_search`, `_count`, …) is a read.
-    if method.eq_ignore_ascii_case("POST") && has(READ_ACTIONS) {
-        return StatementClass::Read;
-    }
     if has(ADMIN_ACTIONS) {
         return StatementClass::Admin;
     }
@@ -337,10 +389,7 @@ fn parse_request_line(stmt: &str) -> Option<(&str, &str)> {
         if !METHODS.iter().any(|m| method.eq_ignore_ascii_case(m)) {
             return None;
         }
-        let target = parts.next().unwrap_or("");
-        // Drop any `?query=string` — only the path decides the class.
-        let path = target.split('?').next().unwrap_or(target);
-        return Some((method, path));
+        return Some((method, parts.next().unwrap_or("")));
     }
     None
 }
@@ -725,6 +774,49 @@ mod tests {
         );
         assert_eq!(classify("PUT /_snapshot/repo\n{}"), StatementClass::Admin);
         assert_eq!(classify("POST /_tasks/abc/_cancel"), StatementClass::Admin);
+    }
+
+    #[test]
+    fn a_read_needs_the_action_in_last_position() {
+        assert_eq!(classify("POST /i/_doc/_search\n{}"), StatementClass::Write);
+        assert_eq!(classify("POST /_count/i/_doc/1\n{}"), StatementClass::Write);
+        assert_eq!(
+            classify("POST /_search/../i/_delete_by_query"),
+            StatementClass::Unknown
+        );
+        assert_eq!(
+            classify("POST /i/_delete_by_query#/_search"),
+            StatementClass::Unknown
+        );
+        assert_eq!(
+            classify("POST /i/_validate/query\n{}"),
+            StatementClass::Read
+        );
+        assert_eq!(classify("POST /_all/_search\n{}"), StatementClass::Read);
+    }
+
+    #[test]
+    fn request_path_rejects_what_the_http_layer_would_rewrite() {
+        for target in [
+            "/a/../b",
+            "/a/./b",
+            "/a//b",
+            "/a#b",
+            "/a\\b",
+            "/a/%2E%2E/b",
+            "/a%2fb",
+            "/a%5Cb",
+            "/a?x=1#y",
+            "/a\tb",
+        ] {
+            assert_eq!(request_path(target), None, "{target}");
+        }
+        assert_eq!(request_path("/i/_search?q=a.b"), Some("/i/_search"));
+        assert_eq!(request_path("_bulk"), Some("_bulk"));
+        assert_eq!(
+            request_path("/.internal/_search"),
+            Some("/.internal/_search")
+        );
     }
 
     #[test]

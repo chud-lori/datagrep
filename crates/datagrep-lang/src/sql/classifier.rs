@@ -10,6 +10,7 @@ enum Lexeme<'a> {
     Close,
     Comma,
     Dot,
+    Semicolon,
 }
 
 fn is_word_start(b: u8) -> bool {
@@ -52,6 +53,7 @@ fn significant_lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
                     b')' => out.push(Lexeme::Close),
                     b',' => out.push(Lexeme::Comma),
                     b'.' => out.push(Lexeme::Dot),
+                    b';' => out.push(Lexeme::Semicolon),
                     _ => {}
                 }
                 i += 1;
@@ -64,9 +66,59 @@ fn significant_lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
 pub fn classify(stmt: &str, dialect: SqlDialect) -> StatementClass {
     let toks = significant_lexemes(stmt, dialect);
     match classify_from(&toks, 0).0 {
-        StatementClass::Read if has_executable_comment(stmt) => StatementClass::Unknown,
+        StatementClass::Read if has_executable_comment(stmt) || has_inner_semicolon(&toks) => {
+            StatementClass::Unknown
+        }
         class => class,
     }
+}
+
+// A custom DELIMITER leaves `;` inside one piece, and the server runs what follows it.
+fn has_inner_semicolon(toks: &[Lexeme<'_>]) -> bool {
+    toks.iter()
+        .position(|t| matches!(t, Lexeme::Semicolon))
+        .is_some_and(|at| toks[at..].iter().any(|t| !matches!(t, Lexeme::Semicolon)))
+}
+
+// True when any statement in `script` could switch the session or its next transaction to READ WRITE.
+pub fn lifts_read_only(script: &str, dialect: SqlDialect) -> bool {
+    if has_executable_comment(script) {
+        return true;
+    }
+    let toks = significant_lexemes(script, dialect);
+    toks.split(|t| matches!(t, Lexeme::Semicolon)).any(|stmt| {
+        let words: Vec<&str> = stmt
+            .iter()
+            .filter_map(|t| match t {
+                Lexeme::Word(w) => Some(*w),
+                _ => None,
+            })
+            .collect();
+        let Some(first) = words.first() else {
+            return false;
+        };
+        let is = |w: &str, k: &str| w.eq_ignore_ascii_case(k);
+        let read_write = words
+            .windows(2)
+            .any(|pair| is(pair[0], "READ") && is(pair[1], "WRITE"));
+        let names_mode = words.iter().any(|w| {
+            [
+                "transaction_read_only",
+                "tx_read_only",
+                "default_transaction_read_only",
+            ]
+            .iter()
+            .any(|k| is(w, k))
+        });
+        if is(first, "SET") {
+            read_write || names_mode
+        } else if is(first, "START") || is(first, "BEGIN") {
+            read_write
+        } else {
+            // PREPARE and EXECUTE IMMEDIATE run statement text the lexer only sees as a string.
+            is(first, "PREPARE") || is(first, "EXECUTE")
+        }
+    })
 }
 
 // MySQL runs `/*! */` and `/*M! */` bodies; raw text is searched since its quoting rules differ from the lexer's.
@@ -610,6 +662,69 @@ mod tests {
             ),
             Read
         );
+    }
+
+    #[test]
+    fn a_second_statement_inside_one_piece_is_not_a_read() {
+        assert_eq!(
+            super::classify("SELECT 1; DELETE FROM users", SqlDialect::Mysql),
+            Unknown
+        );
+        assert_eq!(
+            super::classify("SHOW TABLES; DROP TABLE t", SqlDialect::Mysql),
+            Unknown
+        );
+        assert_eq!(super::classify("SELECT 1;", SqlDialect::Mysql), Read);
+        assert_eq!(
+            super::classify("SELECT ';' FROM t", SqlDialect::Mysql),
+            Read
+        );
+    }
+
+    #[test]
+    fn dangerous_functions_are_not_proven_reads() {
+        for call in [
+            "set_config('role', 'admin', false)",
+            "pg_terminate_backend(42)",
+            "pg_cancel_backend(42)",
+            "dblink_exec('dbname=x', 'DELETE FROM t')",
+            "lo_import('/etc/passwd')",
+            "lo_export(1, '/tmp/x')",
+            "pg_read_file('/etc/passwd')",
+            "pg_read_binary_file('/etc/passwd')",
+            "pg_ls_dir('/')",
+        ] {
+            assert_ne!(classify(&format!("SELECT {call}")), Read, "{call}");
+        }
+    }
+
+    #[test]
+    fn statements_that_lift_read_only_are_recognised() {
+        let lifts = |s: &str| lifts_read_only(s, SqlDialect::Mysql);
+        for stmt in [
+            "SET SESSION TRANSACTION READ WRITE",
+            "set transaction read write",
+            "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE",
+            "SET @@SESSION.transaction_read_only = 0",
+            "SET SESSION tx_read_only = OFF",
+            "START TRANSACTION READ WRITE",
+            "SELECT 1; SET SESSION TRANSACTION READ WRITE",
+            "/*!80000 SET SESSION TRANSACTION READ WRITE */",
+            "PREPARE s FROM 'SET SESSION TRANSACTION READ WRITE'",
+            "EXECUTE IMMEDIATE 'SET SESSION TRANSACTION READ WRITE'",
+        ] {
+            assert!(lifts(stmt), "{stmt}");
+        }
+        for stmt in [
+            "SELECT * FROM t WHERE note = 'read write'",
+            "SELECT @@transaction_read_only",
+            "SET @x = 1",
+            "SET SESSION TRANSACTION READ ONLY",
+            "START TRANSACTION READ ONLY",
+            "BEGIN",
+        ] {
+            assert!(!lifts(stmt), "{stmt}");
+        }
     }
 
     #[test]

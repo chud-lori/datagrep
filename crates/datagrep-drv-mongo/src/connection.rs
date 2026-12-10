@@ -18,7 +18,8 @@ use datagrep_api::shape::ObjectPath;
 use datagrep_api::value::{Document as DatagrepDocument, FieldPath, Value};
 
 use datagrep_lang::mongo::error::MongoError;
-use datagrep_lang::mongo::{parse, MongoStatement, ParsedMongo};
+use datagrep_lang::mongo::{classify_chain, classify_command, parse, MongoStatement, ParsedMongo};
+use datagrep_lang::StatementClass;
 
 use crate::canceller::MongoCanceller;
 use crate::catalog::MongoCatalog;
@@ -250,8 +251,8 @@ impl MongoConnection {
         stmt: MongoStatement,
         timeout: Duration,
     ) -> Result<Box<dyn Cursor>, DbError> {
+        self.read_only_gate(classify_chain(&stmt) != StatementClass::Read)?;
         let method = stmt.method.to_ascii_lowercase();
-        self.read_only_gate(is_write_method(&method))?;
         let coll = self.collection(&self.default_database, &stmt.collection);
         match method.as_str() {
             "find" => self.run_find(coll, &stmt, timeout, false).await,
@@ -560,22 +561,12 @@ impl MongoConnection {
         doc_val: DatagrepDocument,
         timeout: Duration,
     ) -> Result<Box<dyn Cursor>, DbError> {
+        self.read_only_gate(classify_command(&doc_val) != StatementClass::Read)?;
         let mut bson_doc = as_bson_doc(&Value::Document(Arc::new(doc_val)))?;
         if !bson_doc.contains_key("maxTimeMS") {
             bson_doc.insert("maxTimeMS", timeout.as_millis() as i64);
         }
         let first_key = bson_doc.keys().next().map(|s| s.to_ascii_lowercase());
-        let is_write = matches!(
-            first_key.as_deref(),
-            Some("insert")
-                | Some("update")
-                | Some("delete")
-                | Some("findandmodify")
-                | Some("drop")
-                | Some("dropdatabase")
-                | Some("create")
-        );
-        self.read_only_gate(is_write)?;
         let db = self.client.database(&self.default_database);
         match first_key.as_deref() {
             Some("find") | Some("aggregate") | Some("listcollections") | Some("listindexes") => {
@@ -807,8 +798,14 @@ impl MongoConnection {
                     });
                 }
                 match parse(&text).map_err(map_parse_err)? {
-                    ParsedMongo::Chain(stmt) => chain_to_command_doc(&stmt),
-                    ParsedMongo::RawCommand(Value::Document(d)) => as_bson_doc(&Value::Document(d)),
+                    ParsedMongo::Chain(stmt) => {
+                        self.read_only_gate(classify_chain(&stmt) != StatementClass::Read)?;
+                        chain_to_command_doc(&stmt)
+                    }
+                    ParsedMongo::RawCommand(Value::Document(d)) => {
+                        self.read_only_gate(classify_command(&d) != StatementClass::Read)?;
+                        as_bson_doc(&Value::Document(d))
+                    }
                     ParsedMongo::RawCommand(_) => Err(DbError::Protocol(
                         "parser returned a non-document raw command".into(),
                     )),
@@ -1048,18 +1045,6 @@ fn split_index_path(
         })?;
     let (db, coll) = resolve_object_path(default_database, &ObjectPath::new(owner.to_vec()))?;
     Ok((db, coll, name.to_string()))
-}
-
-pub(crate) fn is_write_method(method_lower: &str) -> bool {
-    method_lower.starts_with("insert")
-        || method_lower.starts_with("update")
-        || method_lower.starts_with("delete")
-        || method_lower.starts_with("replace")
-        || method_lower.starts_with("drop")
-        || method_lower.starts_with("create")
-        || method_lower.starts_with("findoneandupdate")
-        || method_lower.starts_with("findoneanddelete")
-        || method_lower.starts_with("findoneandreplace")
 }
 
 pub(crate) fn id_filter_from_key(key: &[(FieldPath, Value)]) -> Result<BsonDocument, DbError> {

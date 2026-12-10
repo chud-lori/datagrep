@@ -80,11 +80,12 @@ impl SpillWriter {
             std::process::id()
         ));
 
-        let file = OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(&path)?;
+        let mut options = OpenOptions::new();
+        options.create_new(true).read(true).write(true);
+        // Result rows land here, so no other user may open the file before it is unlinked.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(&path)?;
 
         let unlink_on_drop = if cfg!(unix) {
             std::fs::remove_file(&path)?;

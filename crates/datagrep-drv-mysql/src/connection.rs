@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use datagrep_api::error::DbError;
 use datagrep_api::request::{DdlOp, ExecOpts, Mutation, MutationBatch, Op, Request};
 use datagrep_api::value::Value;
 
-use datagrep_lang::sql::splitter;
+use datagrep_lang::sql::{classifier, splitter};
 
 use crate::actor::{self, ActorCmd, ExecOutcome};
 use crate::canceller::MySqlCanceller;
@@ -50,6 +51,7 @@ pub struct MySqlConnection {
     flavor: Flavor,
     conn_id: u32,
     kill_pool: Pool,
+    read_only: AtomicBool,
 }
 
 impl MySqlConnection {
@@ -68,6 +70,7 @@ impl MySqlConnection {
             flavor,
             conn_id,
             kill_pool,
+            read_only: AtomicBool::new(false),
         }
     }
 
@@ -278,6 +281,28 @@ impl MySqlConnection {
     }
 }
 
+// The server enforces read-only, but the session can switch it off; refuse every statement that could.
+pub(crate) fn refuse_lifting_read_only(
+    compiled: &Compiled,
+    read_only: bool,
+) -> Result<(), DbError> {
+    if !read_only {
+        return Ok(());
+    }
+    match compiled
+        .statements
+        .iter()
+        .find(|stmt| classifier::lifts_read_only(stmt, datagrep_api::SqlDialect::Mysql))
+    {
+        Some(stmt) => Err(DbError::Unsupported {
+            feature: format!(
+                "`{stmt}` could switch this read-only connection to READ WRITE, so it is refused"
+            ),
+        }),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn split_statements(text: &str) -> Vec<String> {
     splitter::split(text, datagrep_api::SqlDialect::Mysql)
         .into_iter()
@@ -322,6 +347,7 @@ impl Connection for MySqlConnection {
             }
         }
         let compiled = Self::compile(&req, self.flavor)?;
+        refuse_lifting_read_only(&compiled, self.read_only.load(Ordering::Acquire))?;
         tracing::debug!(
             statements = compiled.statements.len(),
             param_count = compiled.params.len(),
@@ -344,7 +370,11 @@ impl Connection for MySqlConnection {
             return Err(DbError::Closed);
         }
         let cmd_tx = actor::spawn_transaction(guard, self.flavor, opts.isolation, opts.read_only);
-        Ok(Box::new(MySqlTransaction::new(cmd_tx, self.flavor)))
+        Ok(Box::new(MySqlTransaction::new(
+            cmd_tx,
+            self.flavor,
+            self.read_only.load(Ordering::Acquire),
+        )))
     }
 
     async fn set_read_only(&self, on: bool) -> Result<Enforcement, DbError> {
@@ -356,6 +386,7 @@ impl Connection for MySqlConnection {
             "SET SESSION TRANSACTION READ WRITE"
         };
         conn.query_drop(sql).await.map_err(map_mysql_error)?;
+        self.read_only.store(on, Ordering::Release);
         // The server itself now refuses writes on this session.
         Ok(Enforcement::Server)
     }
@@ -400,6 +431,28 @@ mod tests {
         assert_eq!(stmts.len(), 2);
         assert!(stmts[0].starts_with("CREATE PROCEDURE"));
         assert_eq!(stmts[1], "SELECT 3");
+    }
+
+    #[test]
+    fn read_only_refuses_statements_that_switch_it_off() {
+        let compiled =
+            |text: &str| MySqlConnection::compile(&Request::native(text), Flavor::MySql).unwrap();
+        for text in [
+            "SET SESSION TRANSACTION READ WRITE",
+            "SELECT 1; SET SESSION TRANSACTION READ WRITE",
+            "DELIMITER //\nSELECT 1; SET SESSION TRANSACTION READ WRITE //",
+            "SET @@session.transaction_read_only = 0",
+        ] {
+            assert!(
+                matches!(
+                    refuse_lifting_read_only(&compiled(text), true),
+                    Err(DbError::Unsupported { .. })
+                ),
+                "{text}"
+            );
+            assert!(refuse_lifting_read_only(&compiled(text), false).is_ok());
+        }
+        assert!(refuse_lifting_read_only(&compiled("SELECT 1; SELECT 2"), true).is_ok());
     }
 
     #[test]
