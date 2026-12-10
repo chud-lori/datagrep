@@ -27,6 +27,9 @@ pub static SQLITE: SqlLanguage = SqlLanguage {
 pub static MSSQL: SqlLanguage = SqlLanguage {
     dialect: SqlDialect::Mssql,
 };
+pub static CLICKHOUSE: SqlLanguage = SqlLanguage {
+    dialect: SqlDialect::Clickhouse,
+};
 
 impl Language for SqlLanguage {
     fn id(&self) -> LanguageId {

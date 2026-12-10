@@ -31,6 +31,7 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     let mut code_start = 0usize;
     let mut i = 0usize;
+    let mysql_like = matches!(dialect, SqlDialect::Mysql | SqlDialect::Clickhouse);
 
     macro_rules! flush_code {
         ($end:expr) => {
@@ -45,21 +46,21 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
         match b {
             b'\'' => {
                 flush_code!(i);
-                let end = scan_simple_quoted(bytes, i, b'\'', dialect == SqlDialect::Mysql);
+                let end = scan_simple_quoted(bytes, i, b'\'', mysql_like);
                 chunks.push(Chunk::Quoted(i..end, QuoteKind::SingleString));
                 i = end;
                 code_start = i;
             }
             b'"' => {
                 flush_code!(i);
-                let end = scan_simple_quoted(bytes, i, b'"', dialect == SqlDialect::Mysql);
+                let end = scan_simple_quoted(bytes, i, b'"', mysql_like);
                 chunks.push(Chunk::Quoted(i..end, QuoteKind::DoubleIdent));
                 i = end;
                 code_start = i;
             }
-            b'`' if dialect == SqlDialect::Mysql => {
+            b'`' if mysql_like => {
                 flush_code!(i);
-                let end = scan_simple_quoted(bytes, i, b'`', false);
+                let end = scan_simple_quoted(bytes, i, b'`', dialect == SqlDialect::Clickhouse);
                 chunks.push(Chunk::Quoted(i..end, QuoteKind::Backtick));
                 i = end;
                 code_start = i;
@@ -78,7 +79,7 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
                 i = end;
                 code_start = i;
             }
-            b'#' if dialect == SqlDialect::Mysql => {
+            b'#' if mysql_like => {
                 flush_code!(i);
                 let end = scan_line_comment(bytes, i);
                 chunks.push(Chunk::Comment(i..end));
@@ -87,7 +88,7 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
             }
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
                 flush_code!(i);
-                let nest = dialect == SqlDialect::Postgres;
+                let nest = matches!(dialect, SqlDialect::Postgres | SqlDialect::Clickhouse);
                 let end = scan_block_comment(bytes, i, nest);
                 chunks.push(Chunk::Comment(i..end));
                 i = end;

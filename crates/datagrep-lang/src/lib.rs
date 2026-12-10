@@ -90,7 +90,7 @@ pub fn language_for(id: LanguageId) -> &'static dyn Language {
         LanguageId::Sql(SqlDialect::Mysql) => &sql::MYSQL,
         LanguageId::Sql(SqlDialect::Sqlite) => &sql::SQLITE,
         LanguageId::Sql(SqlDialect::Mssql) => &sql::MSSQL,
-        LanguageId::Sql(SqlDialect::Clickhouse) => &sql::POSTGRES,
+        LanguageId::Sql(SqlDialect::Clickhouse) => &sql::CLICKHOUSE,
         LanguageId::Sql(SqlDialect::Duckdb) => &sql::POSTGRES,
         LanguageId::MongoShell => &mongo::MONGO,
         LanguageId::RedisCli => &redis::REDIS,

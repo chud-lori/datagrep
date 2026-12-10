@@ -17,11 +17,11 @@ pub fn register_drivers(core: &CoreApi) {
     core.register_driver("elasticsearch", || {
         Arc::new(datagrep_drv_elasticsearch::ElasticsearchDriver::new())
     });
-    core.register_driver("oracle", || {
-        Arc::new(datagrep_drv_sidecar::SidecarDriver::new(
-            &datagrep_drv_sidecar::ORACLE,
-        ))
-    });
+    for manifest in datagrep_drv_sidecar::ENGINES {
+        core.register_driver(manifest.id, || {
+            Arc::new(datagrep_drv_sidecar::SidecarDriver::new(manifest))
+        });
+    }
 }
 
 pub fn driver_for(id: &str) -> Option<Arc<dyn datagrep_api::Driver>> {
@@ -34,10 +34,9 @@ pub fn driver_for(id: &str) -> Option<Arc<dyn datagrep_api::Driver>> {
         "elasticsearch" => Some(Arc::new(
             datagrep_drv_elasticsearch::ElasticsearchDriver::new(),
         )),
-        "oracle" => Some(Arc::new(datagrep_drv_sidecar::SidecarDriver::new(
-            &datagrep_drv_sidecar::ORACLE,
-        ))),
-        _ => None,
+        other => datagrep_drv_sidecar::manifest(other).map(|m| {
+            Arc::new(datagrep_drv_sidecar::SidecarDriver::new(m)) as Arc<dyn datagrep_api::Driver>
+        }),
     }
 }
 
@@ -57,24 +56,23 @@ pub fn driver_for_url(url: &str) -> Option<(&'static str, Arc<dyn datagrep_api::
         || url.starts_with("https://")
     {
         "elasticsearch"
-    } else if url.starts_with("oracle://") {
-        "oracle"
     } else {
-        return None;
+        datagrep_drv_sidecar::manifest_for_url(url)?.id
     };
     Some((id, driver_for(id)?))
 }
 
-pub fn known_driver_ids() -> &'static [&'static str] {
-    &[
+pub fn known_driver_ids() -> Vec<&'static str> {
+    let native = [
         "sqlite",
         "postgres",
         "redis",
         "mongodb",
         "mysql",
         "elasticsearch",
-        "oracle",
-    ]
+    ];
+    let sidecars = datagrep_drv_sidecar::ENGINES.iter().map(|m| m.id);
+    native.into_iter().chain(sidecars).collect()
 }
 
 #[cfg(test)]
@@ -115,6 +113,10 @@ mod tests {
             driver_for_url("oracle://scott@h:1521/FREEPDB1").map(|(i, _)| i),
             Some("oracle")
         );
+        assert_eq!(
+            driver_for_url("clickhouse://default@h:9000/default").map(|(i, _)| i),
+            Some("clickhouse")
+        );
         for url in [
             "elasticsearch://localhost:9200",
             "http://localhost:9200",
@@ -141,6 +143,7 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "clickhouse",
                 "elasticsearch",
                 "mongodb",
                 "mysql",

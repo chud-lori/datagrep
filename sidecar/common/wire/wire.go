@@ -24,7 +24,10 @@ const (
 )
 
 // Language values as the parent serializes its LanguageId.
-var LanguageUnclassified = json.RawMessage(`"Unclassified"`)
+var (
+	LanguageUnclassified = json.RawMessage(`"Unclassified"`)
+	LanguageClickhouse   = json.RawMessage(`{"Sql":"Clickhouse"}`)
+)
 
 // Request has no ID only for "cancel", which is never answered.
 type Request struct {
@@ -158,8 +161,9 @@ type DescribeReply struct {
 
 // Object kinds as the parent's ObjectKind names them.
 const (
-	KindSchema = "Schema"
-	KindTable  = "Table"
-	KindView   = "View"
-	KindColumn = "Column"
+	KindDatabase = "Database"
+	KindSchema   = "Schema"
+	KindTable    = "Table"
+	KindView     = "View"
+	KindColumn   = "Column"
 )
