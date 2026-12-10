@@ -95,7 +95,7 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
                 i = end;
                 code_start = i;
             }
-            b'$' if dialect == SqlDialect::Postgres => {
+            b'$' if dialect == SqlDialect::Postgres && !continues_identifier(bytes, i) => {
                 if let Some((tag_end, close_end)) = try_scan_dollar_quote(bytes, i) {
                     flush_code!(i);
                     let _ = tag_end;
@@ -145,6 +145,15 @@ fn is_escape_string_prefix(bytes: &[u8], quote: usize) -> bool {
 
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+// `a$$` is one identifier in Postgres, so only a number or a non-identifier byte may precede a dollar quote.
+fn continues_identifier(bytes: &[u8], at: usize) -> bool {
+    let start = bytes[..at]
+        .iter()
+        .rposition(|&b| !is_ident_byte(b))
+        .map_or(0, |p| p + 1);
+    start < at && !bytes[start].is_ascii_digit()
 }
 
 // MySQL needs whitespace or a control character after `--`; `--1` is two minus signs.
@@ -292,6 +301,18 @@ mod tests {
             })
             .collect();
         assert_eq!(quoted, vec!["$$a;b$$", "$tag$c;d$tag$"]);
+    }
+
+    #[test]
+    fn dollar_inside_an_identifier_does_not_open_a_quote() {
+        let src = "select 1 as a$$ into t from u as b$$";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..src.len()]);
+        let src = "select x$tag$ from t";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..src.len()]);
+        let src = "select 1$$a$$";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..8]);
+        let src = "select ($$a$$)";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..8, 13..14]);
     }
 
     #[test]

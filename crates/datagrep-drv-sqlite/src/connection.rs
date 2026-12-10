@@ -5,12 +5,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use async_trait::async_trait;
+use datagrep_api::SqlDialect;
 use datagrep_api::{
     Batch, Canceller, Capabilities, Catalog, ConnectCtx, Connection, Cursor, CursorStats, DbError,
     Enforcement, FetchHint, FieldDef, FieldFlags, Identity, IsolationLevel, Mutation,
     MutationBatch, Op, Request, ResumeToken, RowSchema, ServerInfo, SortKey, Transaction, TxOpts,
     Value,
 };
+use datagrep_lang::sql::classifier;
 use tokio::sync::oneshot;
 
 use crate::canceller::SqliteCanceller;
@@ -223,7 +225,9 @@ pub(crate) fn run_worker(
         match msg {
             WorkerMsg::Shutdown => break,
             WorkerMsg::Execute { req, reply } => {
-                let outcome = handle_execute(&conn, &req, &mut cursors, &mut next_cursor_id);
+                let read_only = session_read_only || tx_forced_read_only;
+                let outcome =
+                    handle_execute(&conn, &req, read_only, &mut cursors, &mut next_cursor_id);
                 let _ = reply.send(outcome);
             }
             WorkerMsg::FetchBatch { id, hint, reply } => {
@@ -399,9 +403,22 @@ fn detect_identity(
     })
 }
 
+// Read-only is `PRAGMA query_only`, which any statement could switch back off.
+fn refuse_unsafe_in_read_only(sql: &str, read_only: bool) -> Result<(), DbError> {
+    if read_only && classifier::unsafe_in_read_only(sql, SqlDialect::Sqlite) {
+        return Err(DbError::Unsupported {
+            feature: format!(
+                "`{sql}` could make this read-only connection writable, so it is refused"
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn handle_execute<'conn>(
     conn: &'conn rusqlite::Connection,
     req: &Request,
+    read_only: bool,
     cursors: &mut HashMap<u64, OpenScan<'conn>>,
     next_cursor_id: &mut u64,
 ) -> Result<ExecOutcome, DbError> {
@@ -410,6 +427,7 @@ fn handle_execute<'conn>(
     }
 
     let prepared = prepare_request(req)?;
+    refuse_unsafe_in_read_only(&prepared.sql, read_only)?;
     let mut stmt = conn.prepare(&prepared.sql).map_err(map_sqlite_err)?;
     if stmt.column_count() == 0 {
         let bound: Vec<SqlParam<'_>> = prepared.params.iter().map(SqlParam).collect();

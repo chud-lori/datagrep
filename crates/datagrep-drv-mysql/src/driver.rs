@@ -215,7 +215,10 @@ impl Driver for MySqlDriver {
             .pass(password)
             .db_name(database)
             .prefer_socket(false)
-            .setup(vec!["SET time_zone = '+00:00'".to_string()]);
+            .setup(vec![
+                "SET time_zone = '+00:00'".to_string(),
+                crate::connection::PIN_SQL_MODE.to_string(),
+            ]);
         let opts = Opts::from(builder);
 
         let timeout = ctx.connect_timeout.unwrap_or(Duration::from_secs(15));

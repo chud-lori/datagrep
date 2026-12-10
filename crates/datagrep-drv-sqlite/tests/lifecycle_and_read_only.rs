@@ -82,6 +82,34 @@ async fn read_only_pragma_enforces_server_side_and_reads_still_work() {
 }
 
 #[tokio::test]
+async fn read_only_refuses_switching_query_only_back_off() {
+    let conn = common::connect_memory().await;
+    conn.execute(Request::native("CREATE TABLE t(id INTEGER PRIMARY KEY)"))
+        .await
+        .expect("create table failed");
+    conn.set_read_only(true)
+        .await
+        .expect("set_read_only failed");
+
+    for pragma in ["PRAGMA query_only = 0", "PRAGMA main.query_only = OFF"] {
+        let err = expect_err(
+            conn.execute(Request::native(pragma)).await,
+            "turning query_only off must be refused in read-only mode",
+        );
+        assert!(
+            matches!(err, DbError::Unsupported { .. }),
+            "{pragma}: {err:?}"
+        );
+    }
+    let err = expect_err(
+        conn.execute(Request::native("INSERT INTO t(id) VALUES (1)"))
+            .await,
+        "the session must still be read-only",
+    );
+    assert!(matches!(err, DbError::Query { .. }), "got {err:?}");
+}
+
+#[tokio::test]
 async fn read_only_connection_config_starts_enforced() {
     let dir = std::env::temp_dir().join(format!("datagrep-sqlite-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mkdir failed");

@@ -44,6 +44,12 @@ fn postgres_escape_string_cannot_hide_a_call_or_into() {
 }
 
 #[test]
+fn postgres_dollar_inside_an_identifier_does_not_open_a_quote() {
+    assert_gated(POSTGRES, "SELECT 1 AS a$$ INTO stolen FROM users AS b$$");
+    assert_gated(POSTGRES, "SELECT 1 AS a$$, pg_terminate_backend(42) AS b$$");
+}
+
+#[test]
 fn sqlite_backtick_identifier_cannot_hide_a_call() {
     assert_gated(SQLITE, "SELECT 1 AS `'`, load_extension('x') -- '");
 }
@@ -92,6 +98,7 @@ fn legitimate_reads_still_pass_without_a_prompt() {
     assert_read(POSTGRES, "SELECT id FROM users -- trailing comment");
     assert_read(POSTGRES, "SELECT E'it''s', E'a\\'b' FROM users");
     assert_read(POSTGRES, "SELECT U&'d\\0061t' FROM users");
+    assert_read(POSTGRES, "SELECT $$it's$$, $t$x;y$t$, 1$$z$$ FROM users");
     assert_read(SQLITE, "SELECT `id` FROM `users`");
     assert_read(LanguageId::EsDsl, "POST /_search\n{}");
     assert_read(LanguageId::EsDsl, "POST /idx/_search\n{}");

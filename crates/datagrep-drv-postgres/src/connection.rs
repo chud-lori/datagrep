@@ -11,6 +11,8 @@ use datagrep_api::driver::{
 use datagrep_api::error::DbError;
 use datagrep_api::request::{Mutation, MutationBatch, Op, Request};
 use datagrep_api::value::Value;
+use datagrep_api::SqlDialect;
+use datagrep_lang::sql::classifier;
 
 use crate::actor::{self, ActorCmd, ExecOutcome};
 use crate::canceller::PgCanceller;
@@ -21,6 +23,19 @@ use crate::pool::PgPool;
 use crate::sql;
 use crate::transaction::PgTransaction;
 use crate::value::PgParam;
+
+// Read-only is a session setting, so refuse the statements that could switch it, or the lexing, off.
+pub(crate) fn refuse_unsafe_in_read_only(text: &str, read_only: bool) -> Result<(), DbError> {
+    if read_only && classifier::unsafe_in_read_only(text, SqlDialect::Postgres) {
+        return Err(DbError::Unsupported {
+            feature: format!(
+                "`{text}` could make this read-only connection writable or change how its \
+                 statements are read, so it is refused"
+            ),
+        });
+    }
+    Ok(())
+}
 
 fn request_kind(req: &Request) -> &'static str {
     match req {
@@ -75,7 +90,10 @@ impl PgConnection {
         text: String,
         params: Vec<Value>,
     ) -> Result<Box<dyn Cursor>, DbError> {
-        let session = self.pool.acquire().await?;
+        let mut session = self.pool.acquire().await?;
+        if classifier::changes_lexing(&text, SqlDialect::Postgres) {
+            session.unpin_lexing();
+        }
         let stmt = session.prepare(&text).await.map_err(map_pg_error)?;
         let is_select_ish = !stmt.columns().is_empty();
 
@@ -211,6 +229,7 @@ impl Connection for PgConnection {
             return self.execute_mutate(batch).await;
         }
         let (text, params) = Self::compile(&req)?;
+        refuse_unsafe_in_read_only(&text, self.pool.read_only())?;
         tracing::debug!(param_count = params.len(), "compiled request to SQL");
         self.execute_native_or_scan(text, params).await
     }
@@ -229,7 +248,7 @@ impl Connection for PgConnection {
             opts.read_only,
             opts.isolation,
         );
-        Ok(Box::new(PgTransaction::new(cmd_tx)))
+        Ok(Box::new(PgTransaction::new(cmd_tx, self.pool.read_only())))
     }
 
     async fn set_read_only(&self, on: bool) -> Result<Enforcement, DbError> {
@@ -240,5 +259,31 @@ impl Connection for PgConnection {
     async fn close(&self) -> Result<(), DbError> {
         self.pool.close();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_refuses_statements_that_switch_it_off() {
+        for text in [
+            "SELECT set_config('default_transaction_read_only','off',false)",
+            "START TRANSACTION READ WRITE",
+            "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE",
+            "SET default_transaction_read_only = off",
+            "SET standard_conforming_strings = off",
+        ] {
+            assert!(
+                matches!(
+                    refuse_unsafe_in_read_only(text, true),
+                    Err(DbError::Unsupported { .. })
+                ),
+                "{text}"
+            );
+            assert!(refuse_unsafe_in_read_only(text, false).is_ok());
+        }
+        assert!(refuse_unsafe_in_read_only("SELECT * FROM users", true).is_ok());
     }
 }

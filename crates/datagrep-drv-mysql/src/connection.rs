@@ -87,6 +87,15 @@ impl MySqlConnection {
                         ),
                     });
                 }
+                let pinned = pin_lexing_after(&statements);
+                if pinned.len() > statements.len() && !params.is_empty() {
+                    return Err(DbError::Unsupported {
+                        feature: "positional parameters with a statement that changes sql_mode \
+                                  or the character set"
+                            .into(),
+                    });
+                }
+                let statements = pinned;
                 Ok(Compiled {
                     statements,
                     params: params.clone(),
@@ -154,7 +163,7 @@ impl MySqlConnection {
                 Ok(compiled)
             }
             Op::Ddl(DdlOp::Native { text }) => Ok(Compiled {
-                statements: split_statements(text),
+                statements: pin_lexing_after(&split_statements(text)),
                 params: Vec::new(),
                 timeout: opts.timeout,
                 row_limit: None,
@@ -281,6 +290,25 @@ impl MySqlConnection {
     }
 }
 
+// The classifier assumes backslash escapes and `'`-only strings, so the session mode must not change either.
+pub(crate) const PIN_SQL_MODE: &str = "SET SESSION sql_mode = TRIM(BOTH ',' FROM \
+     REPLACE(REPLACE(CONCAT(',', @@SESSION.sql_mode, ','), \
+     ',NO_BACKSLASH_ESCAPES,', ','), ',ANSI_QUOTES,', ','))";
+
+const PIN_CHARSET: &str = "SET NAMES utf8mb4";
+
+// Restores both settings straight after any statement that may have changed them.
+fn pin_lexing_after(statements: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(statements.len());
+    for stmt in statements {
+        out.push(stmt.clone());
+        if classifier::changes_lexing(stmt, datagrep_api::SqlDialect::Mysql) {
+            out.extend([PIN_SQL_MODE.to_string(), PIN_CHARSET.to_string()]);
+        }
+    }
+    out
+}
+
 // The server enforces read-only, but the session can switch it off; refuse every statement that could.
 pub(crate) fn refuse_lifting_read_only(
     compiled: &Compiled,
@@ -292,11 +320,12 @@ pub(crate) fn refuse_lifting_read_only(
     match compiled
         .statements
         .iter()
-        .find(|stmt| classifier::lifts_read_only(stmt, datagrep_api::SqlDialect::Mysql))
+        .find(|stmt| classifier::unsafe_in_read_only(stmt, datagrep_api::SqlDialect::Mysql))
     {
         Some(stmt) => Err(DbError::Unsupported {
             feature: format!(
-                "`{stmt}` could switch this read-only connection to READ WRITE, so it is refused"
+                "`{stmt}` could make this read-only connection writable or change how its \
+                 statements are read, so it is refused"
             ),
         }),
         None => Ok(()),
@@ -453,6 +482,38 @@ mod tests {
             assert!(refuse_lifting_read_only(&compiled(text), false).is_ok());
         }
         assert!(refuse_lifting_read_only(&compiled("SELECT 1; SELECT 2"), true).is_ok());
+        for text in ["SET SESSION sql_mode = 'ANSI_QUOTES'", "SET NAMES gbk"] {
+            assert!(
+                refuse_lifting_read_only(&compiled(text), true).is_err(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn lexing_settings_are_restored_after_a_statement_changes_them() {
+        let c = MySqlConnection::compile(
+            &Request::native("SET sql_mode = 'ANSI_QUOTES'; SELECT 1"),
+            Flavor::MySql,
+        )
+        .unwrap();
+        assert_eq!(
+            c.statements,
+            vec![
+                "SET sql_mode = 'ANSI_QUOTES'".to_string(),
+                PIN_SQL_MODE.to_string(),
+                PIN_CHARSET.to_string(),
+                "SELECT 1".to_string(),
+            ]
+        );
+        let req = Request::Native {
+            text: StdArc::from("SET sql_mode = ?"),
+            params: vec![Value::Str(StdArc::from("ANSI_QUOTES"))],
+            opts: ExecOpts::default(),
+        };
+        assert!(MySqlConnection::compile(&req, Flavor::MySql).is_err());
+        let plain = MySqlConnection::compile(&Request::native("SELECT 1"), Flavor::MySql).unwrap();
+        assert_eq!(plain.statements, vec!["SELECT 1"]);
     }
 
     #[test]
