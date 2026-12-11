@@ -35,6 +35,7 @@ dirs = "6"
 libc = "0.2"
 
 [dev-dependencies]
+arrow-array = "59.1"
 datagrep-core = { path = "../datagrep-core" }
 datagrep-tunnel = { path = "../datagrep-tunnel" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

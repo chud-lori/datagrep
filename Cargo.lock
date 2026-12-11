@@ -1015,6 +1015,7 @@ dependencies = [
 name = "datagrep-drv-sidecar"
 version = "0.5.4"
 dependencies = [
+ "arrow-array",
  "async-trait",
  "base64",
  "bytes",

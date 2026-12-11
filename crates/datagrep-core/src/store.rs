@@ -7,16 +7,19 @@ use std::time::Instant;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
-use datagrep_api::driver::{Batch, Payload};
-use datagrep_api::shape::{FieldDef, FieldFlags, LogicalType, RowSchema, SchemaDelta, Shape};
+use datagrep_api::driver::{Batch, Payload, Row};
+use datagrep_api::shape::{
+    FieldDef, FieldFlags, GraphChunk, LogicalType, RowSchema, SchemaDelta, Shape,
+};
 use datagrep_api::value::Value;
 use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
-use crate::convert::BatchConverter;
+use crate::convert::{display_value, BatchConverter};
 use crate::feeder::{FeedState, FeederHandle, ParkReason};
+use crate::format::value_to_json;
 use crate::lock;
 use crate::spill::{SpillReader, SpillWriter};
 
@@ -695,6 +698,7 @@ struct Admitted {
 fn table_converter(shape: &Shape) -> Option<BatchConverter> {
     match shape {
         Shape::Table(schema) => Some(BatchConverter::new(schema.clone())),
+        Shape::Graph(_) => Some(BatchConverter::new(Arc::new(graph_schema()))),
         _ => None,
     }
 }
@@ -719,26 +723,7 @@ fn convert(
     batch: Batch,
 ) -> Option<Admitted> {
     match batch.payload {
-        Payload::Rows(rows) => {
-            if rows.is_empty() {
-                return None;
-            }
-            let conv = converter.get_or_insert_with(|| {
-                if let Shape::Table(schema) = shape {
-                    BatchConverter::new(schema.clone())
-                } else {
-                    BatchConverter::new(Arc::new(synthesized_schema(rows[0].len())))
-                }
-            });
-            let converted = conv.convert(rows);
-            let record = converted.batch;
-            Some(Admitted {
-                rows: record.num_rows(),
-                bytes: record.get_array_memory_size(),
-                body: ChunkBody::Table(Arc::new(record)),
-                reencoded: converted.reencoded,
-            })
-        }
+        Payload::Rows(rows) => table(converter, shape, rows),
         Payload::Docs(values) => {
             if values.is_empty() {
                 return None;
@@ -763,15 +748,84 @@ fn convert(
                 reencoded: Vec::new(),
             })
         }
-        Payload::Graph(chunk) => {
-            tracing::warn!(
-                nodes = chunk.nodes.len(),
-                "graph results have no store representation yet; chunk skipped"
-            );
-            None
-        }
+        Payload::Graph(chunk) => table(converter, shape, graph_rows(chunk)),
         Payload::Empty => None,
     }
+}
+
+fn table(
+    converter: &mut Option<BatchConverter>,
+    shape: &Shape,
+    rows: Vec<Row>,
+) -> Option<Admitted> {
+    if rows.is_empty() {
+        return None;
+    }
+    let conv = converter.get_or_insert_with(|| {
+        if let Shape::Table(schema) = shape {
+            BatchConverter::new(schema.clone())
+        } else {
+            BatchConverter::new(Arc::new(synthesized_schema(rows[0].len())))
+        }
+    });
+    let converted = conv.convert(rows);
+    let record = converted.batch;
+    Some(Admitted {
+        rows: record.num_rows(),
+        bytes: record.get_array_memory_size(),
+        body: ChunkBody::Table(Arc::new(record)),
+        reencoded: converted.reencoded,
+    })
+}
+
+// A graph is shown as a table: one row per node, then one per relationship.
+fn graph_schema() -> RowSchema {
+    let field = |name: &str, logical| FieldDef {
+        name: Arc::from(name),
+        logical,
+        flags: FieldFlags::NULLABLE,
+        native_type: None,
+    };
+    RowSchema {
+        fields: vec![
+            field("kind", LogicalType::Str),
+            field("id", LogicalType::Str),
+            field("label", LogicalType::Str),
+            field("start", LogicalType::Str),
+            field("end", LogicalType::Str),
+            field("properties", LogicalType::Json),
+        ],
+        identity: None,
+    }
+}
+
+fn graph_rows(chunk: GraphChunk) -> Vec<Row> {
+    let nodes = chunk.nodes.iter().map(|n| graph_row("node", n));
+    let edges = chunk.edges.iter().map(|e| graph_row("relationship", e));
+    nodes.chain(edges).collect()
+}
+
+fn graph_row(kind: &str, element: &Value) -> Row {
+    let field = |name: &str| match element {
+        Value::Document(doc) => doc.get(name).cloned().unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    let label = match field("labels") {
+        Value::Array(labels) => {
+            let names: Vec<String> = labels.iter().filter_map(display_value).collect();
+            Value::Str(names.join(":").into())
+        }
+        _ => field("type"),
+    };
+    let properties = value_to_json(&field("properties")).to_string();
+    vec![
+        Value::Str(kind.into()),
+        field("elementId"),
+        label,
+        field("startElementId"),
+        field("endElementId"),
+        Value::Json(properties.into()),
+    ]
 }
 
 async fn admit(shared: &Arc<StoreShared>, bytes: usize, cancel: &CancellationToken) -> bool {
@@ -913,6 +967,7 @@ mod tests {
     use crate::convert::rows_to_record_batch;
     use crate::feeder::{spawn_feeder, DATA_CHANNEL_BOUND};
     use crate::testing::{mock_row_schema, MockCursor, MockPayload, MockPlan};
+    use arrow_array::{Array, StringArray};
     use datagrep_api::driver::Cursor;
     use std::time::Duration;
 
@@ -1128,6 +1183,139 @@ mod tests {
         assert_eq!(w.status, WindowStatus::Ready);
         assert!(matches!(w.slices[0], WindowSlice::Docs { .. }));
         assert_eq!(w.rows(), 10);
+        store.close().await;
+    }
+
+    struct GraphCursor {
+        shape: Shape,
+        chunk: Option<GraphChunk>,
+    }
+
+    #[async_trait::async_trait]
+    impl Cursor for GraphCursor {
+        fn shape(&self) -> &Shape {
+            &self.shape
+        }
+
+        async fn next_batch(
+            &mut self,
+            _hint: datagrep_api::driver::FetchHint,
+        ) -> Result<Option<Batch>, datagrep_api::DbError> {
+            Ok(self.chunk.take().map(|chunk| Batch {
+                seq: 0,
+                payload: Payload::Graph(chunk),
+                schema_delta: Vec::new(),
+                notices: Vec::new(),
+            }))
+        }
+
+        fn resume_token(&self) -> Option<datagrep_api::driver::ResumeToken> {
+            None
+        }
+
+        fn stats(&self) -> datagrep_api::driver::CursorStats {
+            Default::default()
+        }
+
+        async fn close(&mut self) -> Result<(), datagrep_api::DbError> {
+            Ok(())
+        }
+    }
+
+    fn element(fields: Vec<(&str, Value)>) -> Value {
+        let fields = fields.into_iter().map(|(k, v)| (Arc::from(k), v)).collect();
+        Value::Document(Arc::new(datagrep_api::value::Document::from_fields(fields)))
+    }
+
+    #[tokio::test]
+    async fn graph_results_are_stored_as_one_row_per_element() {
+        let props = |k: &str, v: Value| element(vec![(k, v)]);
+        let node = |id: &str, name: &str| {
+            element(vec![
+                ("elementId", Value::Str(id.into())),
+                (
+                    "labels",
+                    Value::Array(vec![Value::Str("Person".into())].into()),
+                ),
+                ("properties", props("name", Value::Str(name.into()))),
+            ])
+        };
+        let chunk = GraphChunk {
+            nodes: vec![node("4:a:0", "Ada"), node("4:a:1", "Bob")],
+            edges: vec![element(vec![
+                ("elementId", Value::Str("5:a:0".into())),
+                ("type", Value::Str("KNOWS".into())),
+                ("startElementId", Value::Str("4:a:0".into())),
+                ("endElementId", Value::Str("4:a:1".into())),
+                ("properties", props("since", Value::I64(2020))),
+            ])],
+        };
+        let cursor = GraphCursor {
+            shape: Shape::Graph(Arc::default()),
+            chunk: Some(chunk),
+        };
+        let store = start_with(
+            Box::new(cursor),
+            no_spill(16 * 1024 * 1024),
+            GlobalBudget::new(16 * 1024 * 1024),
+        );
+        assert!(until(2_000, || store.state().phase.is_terminal()).await);
+        assert_eq!(store.state().phase, StorePhase::Complete);
+
+        let w = store.get_rows(0..3).await;
+        assert_eq!(w.rows(), 3);
+        let WindowSlice::Table { batch, .. } = &w.slices[0] else {
+            panic!("graph rows should be a table: {:?}", w.slices[0]);
+        };
+        let names: Vec<String> = batch
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        assert_eq!(names, ["kind", "id", "label", "start", "end", "properties"]);
+        let rows: Vec<Vec<Option<String>>> = (0..batch.num_rows())
+            .map(|r| {
+                batch
+                    .columns()
+                    .iter()
+                    .map(|c| {
+                        let strings = c.as_any().downcast_ref::<StringArray>().expect("text");
+                        strings.is_valid(r).then(|| strings.value(r).to_string())
+                    })
+                    .collect()
+            })
+            .collect();
+        let text = |s: &str| Some(s.to_string());
+        assert_eq!(
+            rows,
+            [
+                [
+                    text("node"),
+                    text("4:a:0"),
+                    text("Person"),
+                    None,
+                    None,
+                    text(r#"{"name":"Ada"}"#)
+                ],
+                [
+                    text("node"),
+                    text("4:a:1"),
+                    text("Person"),
+                    None,
+                    None,
+                    text(r#"{"name":"Bob"}"#)
+                ],
+                [
+                    text("relationship"),
+                    text("5:a:0"),
+                    text("KNOWS"),
+                    text("4:a:0"),
+                    text("4:a:1"),
+                    text(r#"{"since":2020}"#)
+                ],
+            ]
+        );
         store.close().await;
     }
 

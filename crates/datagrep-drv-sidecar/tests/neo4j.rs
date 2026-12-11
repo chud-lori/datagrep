@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use arrow_array::{Array, StringArray};
 use datagrep_api::config::{ConfigValue, ConnectionConfig};
 use datagrep_api::driver::FetchHint;
 use datagrep_api::request::Request;
 use datagrep_api::safety::{Requirement, SafetyLevel};
 use datagrep_api::value::Value;
 use datagrep_api::{DbError, Enforcement, Payload};
-use datagrep_core::{CoreApi, Profile, ProfileId};
+use datagrep_core::{CoreApi, Profile, ProfileId, WindowSlice};
 use datagrep_drv_sidecar::{SidecarDriver, NEO4J};
 
 fn server() -> Option<Vec<String>> {
@@ -127,6 +128,78 @@ async fn the_gate_refuses_writes_and_the_graph_is_unchanged() {
     let props = rows(&core, admin, &format!("MATCH (n:{label}) RETURN n.v")).await;
     assert_eq!(props, [[Value::I64(1)]]);
     rows(&core, admin, &format!("MATCH (n:{label}) DELETE n")).await;
+}
+
+// The grid UIs read what the store holds, not the cursor.
+async fn stored_rows(core: &CoreApi, id: ProfileId, cypher: &str) -> Vec<Vec<Option<String>>> {
+    let qid = core.run_query(id, Request::native(cypher)).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !core.queries().state(qid).unwrap().phase.is_terminal() {
+        assert!(Instant::now() < deadline, "{cypher} never finished");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let window = core.get_rows(qid, 0..1000).await.unwrap();
+    let mut out = Vec::new();
+    for slice in &window.slices {
+        let WindowSlice::Table {
+            batch, offset, len, ..
+        } = slice
+        else {
+            panic!("{cypher} was not stored as a table: {slice:?}");
+        };
+        for r in *offset..*offset + *len {
+            out.push(
+                batch
+                    .columns()
+                    .iter()
+                    .map(|c| {
+                        let text = c.as_any().downcast_ref::<StringArray>().expect("text");
+                        text.is_valid(r).then(|| text.value(r).to_string())
+                    })
+                    .collect(),
+            );
+        }
+    }
+    core.close_query(qid).await;
+    out
+}
+
+#[tokio::test]
+async fn graph_results_show_as_rows() {
+    let Some(spec) = server() else { return };
+    let core = core();
+    let id = profile(&core, &spec, SafetyLevel::Silent).await;
+    let label = marker("graph");
+    rows(
+        &core,
+        id,
+        &format!(
+            "CREATE (:{label} {{name: 'a'}})-[:{label}_TO {{w: 1}}]->(:{label} {{name: 'b'}})"
+        ),
+    )
+    .await;
+
+    let mut nodes = stored_rows(&core, id, &format!("MATCH (n:{label}) RETURN n")).await;
+    nodes.sort_by(|a, b| a[5].cmp(&b[5]));
+    assert_eq!(nodes.len(), 2, "{nodes:?}");
+    for (row, name) in nodes.iter().zip(["a", "b"]) {
+        assert_eq!(row[0].as_deref(), Some("node"));
+        assert!(row[1].is_some());
+        assert_eq!(row[2].as_deref(), Some(label.as_str()));
+        assert_eq!((&row[3], &row[4]), (&None, &None));
+        assert_eq!(row[5], Some(format!(r#"{{"name":"{name}"}}"#)));
+    }
+
+    let path = stored_rows(&core, id, &format!("MATCH p = (:{label})-->() RETURN p")).await;
+    assert_eq!(path.len(), 3, "{path:?}");
+    let edge = &path[2];
+    assert_eq!(edge[0].as_deref(), Some("relationship"));
+    assert_eq!(edge[2], Some(format!("{label}_TO")));
+    assert_eq!(edge[3], nodes[0][1]);
+    assert_eq!(edge[4], nodes[1][1]);
+    assert_eq!(edge[5].as_deref(), Some(r#"{"w":1}"#));
+
+    rows(&core, id, &format!("MATCH (n:{label}) DETACH DELETE n")).await;
 }
 
 #[tokio::test]
