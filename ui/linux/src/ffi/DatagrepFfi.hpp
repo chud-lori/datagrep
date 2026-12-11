@@ -379,6 +379,11 @@ private:
     DatagrepCore* raw_ = nullptr;
 };
 
+// Every engine this build can open, as datagrep_engines_json describes them.
+inline std::string enginesJson() {
+    return detail::takeOwnedString(datagrep_engines_json()).value_or("[]");
+}
+
 }  // namespace dg
 
 #endif  // DATAGREP_FFI_HPP

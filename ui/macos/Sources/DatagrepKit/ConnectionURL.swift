@@ -1,8 +1,10 @@
+import CDatagrepFFI
 import Foundation
 
 /// One engine, as the connection dialogs need to describe it.
 public struct ConnectionEngine: Sendable, Hashable, Identifiable {
     public let id: String
+    public let displayName: String
     public let scheme: String
     public let aliases: [String]
     public let tlsScheme: String?
@@ -13,11 +15,12 @@ public struct ConnectionEngine: Sendable, Hashable, Identifiable {
     public let databasePlaceholder: String
 
     public init(
-        id: String, scheme: String, aliases: [String] = [], tlsScheme: String? = nil,
-        defaultPort: Int?, example: String, isFileBased: Bool = false,
+        id: String, displayName: String, scheme: String, aliases: [String] = [],
+        tlsScheme: String? = nil, defaultPort: Int?, example: String, isFileBased: Bool = false,
         databaseLabel: String = "Database", databasePlaceholder: String = "mydb"
     ) {
         self.id = id
+        self.displayName = displayName
         self.scheme = scheme
         self.aliases = aliases
         self.tlsScheme = tlsScheme
@@ -28,36 +31,30 @@ public struct ConnectionEngine: Sendable, Hashable, Identifiable {
         self.databasePlaceholder = databasePlaceholder
     }
 
+    /// One entry of `datagrep_engines_json`.
+    init?(json d: [String: Any]) {
+        guard let id = d["id"] as? String, let scheme = d["scheme"] as? String else { return nil }
+        self.init(
+            id: id, displayName: d["display_name"] as? String ?? id, scheme: scheme,
+            aliases: d["aliases"] as? [String] ?? [], tlsScheme: d["tls_scheme"] as? String,
+            defaultPort: (d["default_port"] as? NSNumber)?.intValue,
+            example: d["example"] as? String ?? "",
+            isFileBased: d["file_based"] as? Bool ?? false,
+            databaseLabel: d["database_label"] as? String ?? "Database",
+            databasePlaceholder: d["database_placeholder"] as? String ?? "")
+    }
+
     /// Every scheme a URL for this engine may legally start with.
     public var allSchemes: [String] { [scheme] + aliases + (tlsScheme.map { [$0] } ?? []) }
 }
 
 /// The engines the connection dialogs offer.
 public enum ConnectionEngines {
-    public static let all: [ConnectionEngine] = [
-        ConnectionEngine(
-            id: "postgres", scheme: "postgres://", aliases: ["postgresql://"],
-            defaultPort: 5432, example: "postgres://user@localhost:5432/mydb"),
-        ConnectionEngine(
-            id: "mysql", scheme: "mysql://", aliases: ["mariadb://"],
-            defaultPort: 3306, example: "mysql://user@localhost:3306/mydb"),
-        ConnectionEngine(
-            id: "sqlite", scheme: "sqlite://", defaultPort: nil,
-            example: "sqlite:///Users/me/data.db", isFileBased: true,
-            databaseLabel: "File", databasePlaceholder: "/Users/me/data.db"),
-        ConnectionEngine(
-            id: "redis", scheme: "redis://", aliases: ["rediss://"],
-            defaultPort: 6379, example: "redis://localhost:6379/0",
-            databaseLabel: "Database index", databasePlaceholder: "0"),
-        ConnectionEngine(
-            id: "mongo", scheme: "mongodb://", aliases: ["mongodb+srv://"],
-            defaultPort: 27017, example: "mongodb://localhost:27017/mydb"),
-        ConnectionEngine(
-            id: "elasticsearch", scheme: "http://",
-            aliases: ["elasticsearch://"], tlsScheme: "https://",
-            defaultPort: 9200, example: "http://localhost:9200",
-            databaseLabel: "Default index", databasePlaceholder: "optional"),
-    ]
+    /// In picker order, read once from the core.
+    public static let all: [ConnectionEngine] = {
+        let json = takeOwnedString(datagrep_engines_json()) ?? "[]"
+        return (jsonObject(json) as? [[String: Any]] ?? []).compactMap(ConnectionEngine.init(json:))
+    }()
 
     public static func engine(id: String) -> ConnectionEngine? {
         let key = EngineStyle.canonicalID(id)

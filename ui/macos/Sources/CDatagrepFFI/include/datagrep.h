@@ -31,6 +31,11 @@ DatagrepCore *datagrep_core_new(const char *profiles_db_path, char **err_out);
 void     datagrep_core_free(DatagrepCore *);
 void     datagrep_string_free(char *);
 
+/* Every engine this build can open, in picker order:
+ * [{"id","display_name","origin","scheme","aliases","tls_scheme","default_port",
+ *   "file_based","database_label","database_placeholder","example"}] */
+char *datagrep_engines_json(void);
+
 /* [{"name","driver","read_only","safety","confirm_writes","color","has_secret"}]
  * "safety" is this connection's rung on the query-safety ladder:
  * "silent"|"warn_all"|"warn_writes"|"auth_all"|"auth_writes". "confirm_writes"
