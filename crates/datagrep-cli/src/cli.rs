@@ -30,6 +30,10 @@ pub enum Command {
         command: HistoryCommand,
     },
     Doctor(DoctorArgs),
+    Engines {
+        #[command(subcommand)]
+        command: EnginesCommand,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -189,6 +193,12 @@ pub enum HistoryCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum EnginesCommand {
+    List,
+    Install { id: String },
+}
+
 #[derive(Debug, Parser)]
 pub struct DoctorArgs {
     #[arg(long)]
@@ -248,5 +258,17 @@ mod tests {
         };
         assert_eq!(name, "staging");
         assert_eq!(url, "postgres://user@host/db");
+    }
+
+    #[test]
+    fn engines_install_parses_the_engine_id() {
+        let cli = Cli::parse_from(["datagrep", "engines", "install", "oracle"]);
+        let Command::Engines {
+            command: EnginesCommand::Install { id },
+        } = cli.command
+        else {
+            panic!("expected Engines Install");
+        };
+        assert_eq!(id, "oracle");
     }
 }

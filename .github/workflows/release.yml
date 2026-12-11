@@ -28,6 +28,29 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Install Go (sidecars)
+        if: hashFiles('sidecar/go.mod') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # The app and CLI run a downloaded engine only if its SHA-256 matches the pin compiled in here.
+      - name: Build engine sidecars and pin their hashes
+        run: |
+          bash packaging/build-sidecars.sh darwin/arm64 darwin/amd64
+          pins="$(bash packaging/engine-pins.sh macos-arm64 dist/.sidecars/darwin-arm64)
+          $(bash packaging/engine-pins.sh macos-x86_64 dist/.sidecars/darwin-amd64)"
+          echo "DATAGREP_ENGINE_PINS=$(echo "$pins" | tr "\n" " ")" >> "$GITHUB_ENV"
+          echo "$pins"
+          shopt -s nullglob
+          for sidecar in dist/.sidecars/darwin-arm64/datagrep-sidecar-*; do
+            cp "$sidecar" "dist/$(basename "$sidecar")-macos-arm64"
+          done
+          for sidecar in dist/.sidecars/darwin-amd64/datagrep-sidecar-*; do
+            cp "$sidecar" "dist/$(basename "$sidecar")-macos-x86_64"
+          done
+
       - name: Build CLI (both arches)
         run: |
           cargo build --release -p datagrep-cli --target aarch64-apple-darwin
@@ -40,13 +63,6 @@ jobs:
         run: |
           ./dist/datagrep-macos-arm64 --version
           ./dist/datagrep-macos-arm64 --help
-
-      - name: Install Go (sidecars)
-        if: hashFiles('sidecar/go.mod') != ''
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
 
       # A fixed identity keeps the designated requirement stable, so keychain "Always Allow" survives updates.
       - name: Import signing certificate
@@ -130,9 +146,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libdbus-1-dev pkg-config
 
-      - name: Build CLI
-        run: cargo build --release -p datagrep-cli
-
       - name: Install Go (sidecars)
         if: hashFiles('sidecar/go.mod') != ''
         uses: actions/setup-go@v5
@@ -140,8 +153,18 @@ jobs:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
 
-      - name: Build engine sidecars
-        run: bash packaging/build-sidecars.sh "linux/$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+      # The CLI runs a downloaded engine only if its SHA-256 matches the pin compiled in here.
+      - name: Build engine sidecars and pin their hashes
+        run: |
+          goarch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          bash packaging/build-sidecars.sh "linux/$goarch"
+          platform="${{ matrix.asset }}"
+          pins="$(bash packaging/engine-pins.sh "${platform#datagrep-}" "dist/.sidecars/linux-$goarch")"
+          echo "DATAGREP_ENGINE_PINS=$(echo "$pins" | tr "\n" " ")" >> "$GITHUB_ENV"
+          echo "$pins"
+
+      - name: Build CLI
+        run: cargo build --release -p datagrep-cli
 
       - name: Stage, strip, smoke test, checksum
         run: |

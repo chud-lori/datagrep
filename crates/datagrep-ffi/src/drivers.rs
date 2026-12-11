@@ -4,7 +4,8 @@ use std::sync::Arc;
 use datagrep_core::CoreApi;
 use serde_json::{json, Value};
 
-use crate::ffi_util::{guard_quiet, to_c_string};
+use crate::ffi_util::{cstr, guard, guard_quiet, to_c_string};
+use crate::runtime::runtime;
 
 pub fn register_drivers(core: &CoreApi) {
     core.register_driver("sqlite", || {
@@ -184,6 +185,8 @@ pub fn engines_json() -> Value {
             "database_label": e.database_label,
             "database_placeholder": e.database_placeholder,
             "example": e.example,
+            "installed": true,
+            "installable": false,
         })
     });
     let sidecars = datagrep_drv_sidecar::ENGINES.iter().map(|m| {
@@ -201,6 +204,8 @@ pub fn engines_json() -> Value {
             "database_label": m.path_label,
             "database_placeholder": "",
             "example": format!("{}user@localhost:{}/{}", schemes[0], m.default_port, m.path_key),
+            "installed": datagrep_drv_sidecar::is_installed(m),
+            "installable": datagrep_drv_sidecar::installable(m),
         })
     });
     Value::Array(native.chain(sidecars).collect())
@@ -211,6 +216,30 @@ pub extern "C" fn datagrep_engines_json() -> *mut c_char {
     guard_quiet(std::ptr::null_mut(), || {
         to_c_string(engines_json().to_string())
     })
+}
+
+/// # Safety
+/// `engine` is NULL or NUL-terminated; `err_out` is NULL or a writable slot.
+#[no_mangle]
+pub unsafe extern "C" fn datagrep_engine_install_json(
+    engine: *const c_char,
+    err_out: *mut *mut c_char,
+) -> *mut c_char {
+    guard(
+        err_out,
+        std::ptr::null_mut(),
+        "datagrep_engine_install_json",
+        || {
+            // SAFETY: NUL-terminated per the contract above.
+            let id = unsafe { cstr(engine, "engine") }?;
+            let manifest = datagrep_drv_sidecar::manifest(id)
+                .ok_or_else(|| format!("`{id}` is not an engine that can be installed"))?;
+            let path = runtime()?.block_on(datagrep_drv_sidecar::install(manifest))?;
+            Ok(to_c_string(
+                json!({ "id": manifest.id, "path": path.display().to_string() }).to_string(),
+            ))
+        },
+    )
 }
 
 #[cfg(test)]
@@ -308,12 +337,46 @@ mod tests {
                 "{id}"
             );
         }
+        for e in &engines {
+            let native = e["origin"] == "native";
+            assert!(e["installed"].is_boolean(), "{e}");
+            assert!(e["installable"].is_boolean(), "{e}");
+            if native {
+                assert_eq!(e["installed"], true, "{e}");
+                assert_eq!(e["installable"], false, "{e}");
+            }
+        }
         let clickhouse = engines.iter().find(|e| e["id"] == "clickhouse").unwrap();
         assert_eq!(clickhouse["origin"], "sidecar");
         assert_eq!(clickhouse["scheme"], "clickhouse://");
         assert_eq!(clickhouse["default_port"], 9000);
         assert_eq!(clickhouse["database_label"], "Database");
         assert_eq!(engines[0]["display_name"], "PostgreSQL");
+    }
+
+    #[test]
+    fn installing_refuses_a_native_an_unknown_and_an_unpinned_engine() {
+        let install = |id: &str| {
+            let id = std::ffi::CString::new(id).unwrap();
+            let mut err = std::ptr::null_mut();
+            // SAFETY: a live CString and a local slot; the error is freed below.
+            let out = unsafe { datagrep_engine_install_json(id.as_ptr(), &mut err) };
+            assert!(out.is_null());
+            let text = unsafe { std::ffi::CStr::from_ptr(err) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { crate::datagrep_string_free(err) };
+            text
+        };
+        assert!(install("postgres").contains("not an engine"));
+        assert!(install("../oracle").contains("not an engine"));
+        if option_env!("DATAGREP_ENGINE_PINS").is_none() {
+            let err = install("oracle");
+            assert!(
+                err.contains("no download") || err.contains("Flatpak"),
+                "{err}"
+            );
+        }
     }
 
     #[test]

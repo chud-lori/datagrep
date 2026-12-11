@@ -11,6 +11,7 @@ USER_INSTALL=0
 WANT_APP=0
 UNINSTALL=0
 REL_VERSION="" # empty = latest
+ENGINES=""
 
 usage() {
   cat <<'EOF'
@@ -25,6 +26,8 @@ Options (pass after `bash -s --` when piping from curl):
   --prefix DIR     install the CLI to DIR/bin
   --user           install the CLI to ~/.local/bin
   --app            also install the macOS app (macOS only)
+  --engine ID      also install a database engine (e.g. oracle); repeatable.
+                   The CLI downloads it and checks the SHA-256 it was built with.
   --uninstall      remove the datagrep CLI (and the app if --app)
   --help           show this help
 
@@ -37,11 +40,23 @@ die() {
   exit 1
 }
 
+add_engine() {
+  case "$1" in
+    "" | *[!a-z0-9_-]*) die "--engine needs an engine id (e.g. --engine oracle)" ;;
+  esac
+  ENGINES="$ENGINES $1"
+}
+
 # ---- parse args ----
 while [ $# -gt 0 ]; do
   case "$1" in
     --user) USER_INSTALL=1 ;;
     --app) WANT_APP=1 ;;
+    --engine)
+      shift
+      add_engine "${1:-}"
+      ;;
+    --engine=*) add_engine "${1#--engine=}" ;;
     --uninstall) UNINSTALL=1 ;;
     --version)
       shift
@@ -260,6 +275,11 @@ if [ "$WANT_APP" -eq 1 ]; then
   fi
   echo "Installed $APPDIR/$PROG.app"
 fi
+
+# The CLI's own installer pins each engine by the hash compiled into it.
+for engine in $ENGINES; do
+  "$BINDIR/$PROG" engines install "$engine" || die "could not install the $engine engine"
+done
 
 # ---- PATH check ----
 case ":$PATH:" in

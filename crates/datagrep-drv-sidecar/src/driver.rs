@@ -17,6 +17,7 @@ use datagrep_api::error::DbError;
 
 use crate::breaker::Breaker;
 use crate::connection::SidecarConnection;
+use crate::install;
 use crate::manifest::EngineManifest;
 use crate::process::{Process, Spawn};
 use crate::wire::{config_json, ConnectReply};
@@ -150,39 +151,53 @@ impl SidecarDriver {
     }
 }
 
-// DATAGREP_SIDECAR_DIR, then the bundle layout for this OS, then next to the executable.
+// DATAGREP_SIDECAR_DIR, then the bundle layout for this OS, then next to the executable, then the download cache.
 fn locate_program(manifest: &EngineManifest) -> Result<PathBuf, DbError> {
     let candidates = candidates(
-        manifest.program,
+        manifest,
         std::env::var_os("DATAGREP_SIDECAR_DIR").map(PathBuf::from),
         std::env::current_exe()
             .and_then(std::fs::canonicalize)
             .ok()
             .and_then(|exe| exe.parent().map(PathBuf::from)),
     );
-    candidates
-        .iter()
-        .find(|p| p.is_file())
-        .cloned()
-        .ok_or_else(|| {
-            let looked: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
-            DbError::Connect(format!(
-                "the {} engine is not installed (looked for {})",
-                manifest.display_name,
-                looked.join(", ")
-            ))
-        })
+    if let Some(found) = candidates.iter().find(|p| p.is_file()) {
+        return Ok(found.clone());
+    }
+    if let Some(found) = install::cached(manifest).map_err(DbError::Connect)? {
+        return Ok(found);
+    }
+    let looked: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
+    Err(DbError::Connect(format!(
+        "the {} engine is not installed (looked for {})",
+        manifest.display_name,
+        looked.join(", ")
+    )))
 }
 
-fn candidates(name: &str, override_dir: Option<PathBuf>, exe_dir: Option<PathBuf>) -> Vec<PathBuf> {
+pub fn is_installed(manifest: &EngineManifest) -> bool {
+    locate_program(manifest).is_ok()
+}
+
+fn candidates(
+    manifest: &EngineManifest,
+    override_dir: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let name = manifest.program;
     let mut out: Vec<PathBuf> = override_dir.into_iter().map(|d| d.join(name)).collect();
     if let Some(dir) = exe_dir {
-        let bundled = if cfg!(target_os = "macos") {
-            dir.join("../Helpers")
+        if cfg!(target_os = "macos") {
+            out.push(dir.join("../Helpers").join(name));
         } else {
-            dir.join("../lib/datagrep/sidecars")
-        };
-        out.push(bundled.join(name));
+            out.push(dir.join("../lib/datagrep/sidecars").join(name));
+            // Where a Flatpak engine extension mounts.
+            out.push(
+                dir.join("../lib/datagrep/engines")
+                    .join(manifest.id)
+                    .join(name),
+            );
+        }
         out.push(dir.join(name));
     }
     out
@@ -454,23 +469,22 @@ mod tests {
     #[test]
     fn the_override_wins_then_the_bundle_then_the_executable_dir() {
         let found = candidates(
-            "datagrep-sidecar-oracle",
+            &ORACLE,
             Some(PathBuf::from("/dev/sidecars")),
             Some(PathBuf::from("/opt/datagrep/bin")),
         );
-        let bundled = if cfg!(target_os = "macos") {
-            "/opt/datagrep/bin/../Helpers/datagrep-sidecar-oracle"
+        let bundled: &[&str] = if cfg!(target_os = "macos") {
+            &["/opt/datagrep/bin/../Helpers/datagrep-sidecar-oracle"]
         } else {
-            "/opt/datagrep/bin/../lib/datagrep/sidecars/datagrep-sidecar-oracle"
-        };
-        assert_eq!(
-            found,
-            [
-                PathBuf::from("/dev/sidecars/datagrep-sidecar-oracle"),
-                PathBuf::from(bundled),
-                PathBuf::from("/opt/datagrep/bin/datagrep-sidecar-oracle"),
+            &[
+                "/opt/datagrep/bin/../lib/datagrep/sidecars/datagrep-sidecar-oracle",
+                "/opt/datagrep/bin/../lib/datagrep/engines/oracle/datagrep-sidecar-oracle",
             ]
-        );
+        };
+        let mut expected = vec![PathBuf::from("/dev/sidecars/datagrep-sidecar-oracle")];
+        expected.extend(bundled.iter().map(PathBuf::from));
+        expected.push(PathBuf::from("/opt/datagrep/bin/datagrep-sidecar-oracle"));
+        assert_eq!(found, expected);
     }
 
     #[test]

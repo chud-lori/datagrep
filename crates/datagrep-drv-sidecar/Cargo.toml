@@ -24,6 +24,11 @@ serde_json = { workspace = true }
 base64 = "0.22"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "process", "io-util"] }
 tracing = "0.1"
+# The engine installer: downloads over rustls only, hashes, and stages beside the cache. All already in the graph.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+sha2 = "0.11"
+tempfile = "3"
+dirs = "6"
 
 [target.'cfg(unix)'.dependencies]
 # setrlimit/prctl in the child before exec; already in the graph via tokio.
