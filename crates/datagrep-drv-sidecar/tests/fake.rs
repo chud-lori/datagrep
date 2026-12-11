@@ -23,9 +23,12 @@ static FAKE: EngineManifest = EngineManifest {
     identifier_quote: '"',
     default_port: 1,
     tls_port: None,
+    host_key: "host",
+    host_label: "Host",
     path_key: "database",
     path_label: "Database",
     levels: &[("schema", ObjectKind::Schema), ("table", ObjectKind::Table)],
+    options: &[],
     env: &[],
     browse: "",
 };

@@ -66,6 +66,8 @@ pub enum SqlDialect {
     Clickhouse,
     Duckdb,
     Trino,
+    Snowflake,
+    Bigquery,
 }
 
 #[cfg(test)]

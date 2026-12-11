@@ -657,14 +657,16 @@ impl SessionRegistry {
             Some(ConfigValue::Str(s)) if !s.is_empty() => Some(Arc::from(s.as_str())),
             _ => None,
         };
-        // Trino's catalog plays the database's part, with a schema inside it.
-        let database = text("database").or_else(|| text("catalog"));
+        // Trino's catalog and BigQuery's project play the database's part, with a schema or dataset inside.
+        let database = text("database")
+            .or_else(|| text("catalog"))
+            .or_else(|| text("project"));
         let gate = SafetyGate::with_schema(
             profile,
             name,
             driver.capabilities().language,
             database,
-            text("schema"),
+            text("schema").or_else(|| text("dataset")),
             level,
         );
         let session = Session::new(

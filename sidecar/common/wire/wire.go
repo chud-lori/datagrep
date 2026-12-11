@@ -28,6 +28,8 @@ var (
 	LanguageUnclassified = json.RawMessage(`"Unclassified"`)
 	LanguageClickhouse   = json.RawMessage(`{"Sql":"Clickhouse"}`)
 	LanguageTrino        = json.RawMessage(`{"Sql":"Trino"}`)
+	LanguageSnowflake    = json.RawMessage(`{"Sql":"Snowflake"}`)
+	LanguageBigquery     = json.RawMessage(`{"Sql":"Bigquery"}`)
 )
 
 // Request has no ID only for "cancel", which is never answered.

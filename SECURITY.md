@@ -97,6 +97,36 @@ those values across the C ABI into the Swift UI.
   procedure calls. A table function that passes SQL to another database (for
   example `system.query`) is a read as far as Trino knows, so only the safety
   gate, which never proves such a call is a read, covers it.
+- The Snowflake engine speaks HTTPS only: the driver has no plaintext mode and
+  the engine never sets one, TLS 1.2 is the floor, certificates and host names
+  are verified, and the driver's OCSP revocation checks stay on. A certificate
+  failure or a plaintext server is an error before the login is sent
+  (`sidecar/engines/snowflake/tls_test.go`). Browser sign-in tokens and MFA
+  tokens are never cached in the OS keychain, a key-pair private key is read
+  from the file whose path the keychain holds and neither the path nor the key
+  appears in an error, and the driver's embedded native library is left out of
+  the build (`-tags minicore_disabled`).
+- Snowflake has no read-only session. Read-only there is two checks: the engine
+  runs only statements that start with `SELECT`, `WITH`, `SHOW`, `DESCRIBE` or
+  `EXPLAIN`, and it reports *server-enforced* only when no role the user can
+  assume (their granted roles, the roles those inherit, and `PUBLIC`) holds any
+  privilege beyond reading. A system role, a probe Snowflake refuses, or any
+  privilege it does not recognise counts as a write. Even then, every user can
+  `PUT` files to their own user stage and change some of their own user
+  settings; the engine's statement check, not the server, stops those, and the
+  safety gate never proves `PUT`, `GET`, `COPY INTO`, `CALL`, `EXECUTE
+  IMMEDIATE`, stage references or `RESULT_SCAN` to be reads.
+- The BigQuery engine reaches Google over HTTPS with verified certificates and
+  uses Application Default Credentials or a service-account key file whose
+  path the keychain holds; it never logs either. `GOOGLE_APPLICATION_CREDENTIALS`
+  reaches it only through the engine's environment allowlist. BigQuery has no
+  read-only session and a dry run enforces nothing, so read-only on BigQuery is
+  always *client-side*: the safety gate, which treats DML, DDL, `EXPORT DATA`,
+  `LOAD DATA`, `CALL`, scripts and temporary functions as writes. The optional
+  `maximum_bytes_billed` setting (off by default) makes BigQuery refuse a query
+  that would bill more than that many bytes. The engine reaches a plain HTTP
+  endpoint only when `BIGQUERY_EMULATOR_HOST` names a loopback address, and the
+  app never passes that variable.
 
 **Be clear about TLS, because this is the gap most likely to matter to you:**
 PostgreSQL and MySQL connections are **not encrypted**. The PostgreSQL driver
@@ -118,8 +148,8 @@ supported answer until the drivers grow TLS.
   4 billion". A panic inside an FFI entry point is contained by `catch_unwind`;
   a panic in a driver task can still take a connection down mid-query.
 - The decoders are not fuzzed.
-- Only ClickHouse and Trino have tests proving a plaintext downgrade cannot
-  happen silently.
+- Only ClickHouse, Trino and Snowflake have tests proving a plaintext downgrade
+  cannot happen silently.
 
 ### 2. A hostile connection URL
 

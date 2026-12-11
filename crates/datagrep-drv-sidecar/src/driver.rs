@@ -273,7 +273,7 @@ impl Driver for SidecarDriver {
     }
 }
 
-// scheme://user:password@host:port/<path_key>[/<second path key>][?secure=true]
+// scheme://user:password@host:port/<path_key>[/<second path key>][?secure=true&<option>=<value>]
 pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfig, ConfigError> {
     let invalid = |reason: &str| ConfigError::InvalidUrl {
         reason: reason.to_string(),
@@ -325,9 +325,12 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
         },
     };
     if host.is_empty() {
-        return Err(invalid("missing host"));
+        return Err(invalid(&format!(
+            "missing {}",
+            manifest.host_label.to_lowercase()
+        )));
     }
-    values.insert("host".into(), ConfigValue::Str(host.to_string()));
+    values.insert(manifest.host_key.into(), ConfigValue::Str(host.to_string()));
     values.insert("port".into(), ConfigValue::Num(f64::from(port)));
     let keys = manifest.path_keys();
     let segments = path.splitn(keys.clone().count(), '/');
@@ -336,6 +339,12 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
     }
     if manifest.tls_port.is_some() {
         values.insert("tls".into(), ConfigValue::Bool(tls));
+    }
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if manifest.options.iter().any(|(k, _)| *k == key) && !value.is_empty() {
+            values.insert(key.to_string(), ConfigValue::Str(percent_decode(value)?));
+        }
     }
     Ok(ConnectionConfig {
         driver: Arc::from(manifest.id),
@@ -391,7 +400,7 @@ fn percent_decode(s: &str) -> Result<String, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{CLICKHOUSE, ORACLE, TRINO};
+    use crate::manifest::{BIGQUERY, CLICKHOUSE, ORACLE, SNOWFLAKE, TRINO};
 
     #[test]
     fn oracle_urls_fill_the_schema_fields() {
@@ -476,6 +485,55 @@ mod tests {
         assert_eq!(
             TRINO.browse_statement(&["tpch".into(), "ti\"ny".into(), "nation".into()], 500),
             "-- @limit 500\nSELECT * FROM \"tpch\".\"ti\"\"ny\".\"nation\";"
+        );
+    }
+
+    #[test]
+    fn cloud_urls_fill_the_account_or_project_and_their_options() {
+        let s = |cfg: &ConnectionConfig, k: &str| match cfg.values.get(k) {
+            Some(ConfigValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let url = "snowflake://alice@myorg-acct/analytics/public?warehouse=WH&role=R%201&authenticator=snowflake_jwt";
+        let sf = parse_url(&SNOWFLAKE, url).unwrap();
+        assert_eq!(s(&sf, "account").as_deref(), Some("myorg-acct"));
+        assert_eq!(s(&sf, "host"), None);
+        assert_eq!(s(&sf, "database").as_deref(), Some("analytics"));
+        assert_eq!(s(&sf, "schema").as_deref(), Some("public"));
+        assert_eq!(s(&sf, "warehouse").as_deref(), Some("WH"));
+        assert_eq!(s(&sf, "role").as_deref(), Some("R 1"));
+        assert_eq!(s(&sf, "authenticator").as_deref(), Some("snowflake_jwt"));
+        assert!(!sf.values.contains_key("tls"));
+        let bq = parse_url(
+            &BIGQUERY,
+            "bigquery://my-project/sales?maximum_bytes_billed=1000&x=y",
+        )
+        .unwrap();
+        assert_eq!(s(&bq, "project").as_deref(), Some("my-project"));
+        assert_eq!(s(&bq, "dataset").as_deref(), Some("sales"));
+        assert_eq!(s(&bq, "maximum_bytes_billed").as_deref(), Some("1000"));
+        assert_eq!(s(&bq, "x"), None);
+        assert!(parse_url(&BIGQUERY, "bigquery:///sales").is_err());
+        let keys: Vec<String> = SNOWFLAKE
+            .config_schema()
+            .fields
+            .iter()
+            .map(|f| f.key.to_string())
+            .collect();
+        for key in [
+            "account",
+            "warehouse",
+            "role",
+            "authenticator",
+            "database",
+            "schema",
+        ] {
+            assert!(keys.contains(&key.to_string()), "{key} in {keys:?}");
+        }
+        assert!(!keys.contains(&"host".to_string()) && !keys.contains(&"tls".to_string()));
+        assert_eq!(
+            BIGQUERY.browse_statement(&["sales".into(), "or`d\\ers".into()], 10),
+            "-- @limit 10\nSELECT * FROM `sales`.`or\\`d\\\\ers`;"
         );
     }
 

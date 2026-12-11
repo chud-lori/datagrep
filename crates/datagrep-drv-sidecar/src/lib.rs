@@ -20,5 +20,6 @@ pub use cursor::SidecarCursor;
 pub use driver::{is_installed, parse_url, SidecarDriver};
 pub use install::{install, installable};
 pub use manifest::{
-    manifest, manifest_for_url, EngineManifest, CLICKHOUSE, ENGINES, ORACLE, TRINO,
+    manifest, manifest_for_url, EngineManifest, BIGQUERY, CLICKHOUSE, ENGINES, ORACLE, SNOWFLAKE,
+    TRINO,
 };
