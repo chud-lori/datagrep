@@ -70,6 +70,13 @@ jobs:
       - name: Generate Go offline sources
         run: packaging/flatpak/generate-go-sources.sh
 
+      # Updating a runtime that lives in the image layer fails on some runners with "Invalid cross-device link".
+      - name: Copy preinstalled runtimes into the writable layer
+        run: |
+          for d in $(flatpak --installations); do
+            cp -a "$d" "$d.rw" && rm -rf "$d" && mv "$d.rw" "$d"
+          done
+
       # Installs remaining deps (the rust-stable SDK extension) from flathub,
       # builds, and uploads the bundle as an artifact — installable on any
       # box with `flatpak install ./datagrep-gtk4.flatpak`.
