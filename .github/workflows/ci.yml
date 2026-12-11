@@ -84,12 +84,36 @@ jobs:
           go-version-file: sidecar/go.mod
           cache-dependency-path: sidecar/go.sum
 
-      # The password is minted per run and masked, so none is committed.
+      # The password and the TLS test CA are minted per run, so neither is committed.
       - name: Start ClickHouse
         run: |
           password="$(openssl rand -hex 16)"
           echo "::add-mask::${password}"
-          docker run -d --name clickhouse -p 9000:9000 \
+          tls="${RUNNER_TEMP}/clickhouse-tls"
+          mkdir -p "${tls}"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=datagrep test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=keyCertSign" \
+            -keyout "${tls}/ca.key" -out "${tls}/ca.pem"
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" \
+            -keyout "${tls}/server.key" -out "${tls}/server.csr"
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "${tls}/ext.cnf"
+          openssl x509 -req -days 1 -in "${tls}/server.csr" -CA "${tls}/ca.pem" -CAkey "${tls}/ca.key" \
+            -CAcreateserial -extfile "${tls}/ext.cnf" -out "${tls}/server.crt"
+          chmod 644 "${tls}/server.key"
+          cat > "${tls}/tls.xml" <<'XML'
+          <clickhouse>
+              <tcp_port_secure>9440</tcp_port_secure>
+              <openSSL><server>
+                  <certificateFile>/etc/clickhouse-server/certs/server.crt</certificateFile>
+                  <privateKeyFile>/etc/clickhouse-server/certs/server.key</privateKeyFile>
+                  <verificationMode>none</verificationMode>
+                  <loadDefaultCAFile>false</loadDefaultCAFile>
+              </server></openSSL>
+          </clickhouse>
+          XML
+          docker run -d --name clickhouse -p 9000:9000 -p 9440:9440 \
+            -v "${tls}:/etc/clickhouse-server/certs:ro" \
+            -v "${tls}/tls.xml:/etc/clickhouse-server/config.d/tls.xml:ro" \
             -e CLICKHOUSE_USER=datagrep -e CLICKHOUSE_PASSWORD="${password}" \
             clickhouse/clickhouse-server:25.8
           for _ in $(seq 60); do
@@ -99,6 +123,7 @@ jobs:
             sleep 1
           done
           echo "DATAGREP_CLICKHOUSE=127.0.0.1:9000 datagrep ${password}" >> "${GITHUB_ENV}"
+          echo "DATAGREP_CLICKHOUSE_TLS=localhost:9440 datagrep ${password} ${tls}/ca.pem" >> "${GITHUB_ENV}"
 
       - name: Build the sidecars
         run: |

@@ -5,7 +5,9 @@ use datagrep_ffi::query::refuse_writes;
 fn tls_key(driver_id: &str) -> Option<(&'static str, ConfigValue)> {
     match driver_id {
         "postgres" => Some(("tls", ConfigValue::Str("disable".to_string()))),
-        "redis" | "mongodb" | "elasticsearch" => Some(("tls", ConfigValue::Bool(false))),
+        "redis" | "mongodb" | "elasticsearch" | "clickhouse" => {
+            Some(("tls", ConfigValue::Bool(false)))
+        }
         _ => None,
     }
 }
@@ -52,10 +54,11 @@ fn an_explicit_tls_request_is_never_silently_downgraded() {
         ("redis", "rediss://h:6380"),
         ("mongodb", "mongodb://u:p@h:27017/db?tls=true"),
         ("elasticsearch", "https://es.example.com:9243"),
+        ("clickhouse", "clickhouse://u:p@h/db?secure=true"),
     ];
 
     for (id, url) in cases {
-        let (key, plaintext) = tls_key(id).expect("these four all have a tls key");
+        let (key, plaintext) = tls_key(id).expect("every case has a tls key");
         match parse(id, url) {
             Ok(config) => {
                 let got = config.values.get(key);

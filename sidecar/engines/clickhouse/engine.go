@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -27,6 +29,9 @@ const (
 )
 
 type engine struct{}
+
+// rootCAs nil verifies against the system trust store; tests swap in their own CA.
+var rootCAs *x509.CertPool
 
 func (engine) Info() rpc.Info {
 	return rpc.Info{
@@ -62,6 +67,15 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 		MaxOpenConns: 1,
 		MaxIdleConns: 1,
 	}
+	switch on := p.Config["tls"].(type) {
+	case bool:
+		if on {
+			opts.TLS = &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: rootCAs}
+		}
+	case nil:
+	default:
+		return nil, wire.Server{}, wire.Errorf(wire.KindConfig, "tls must be true or false, not %v", on)
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		opts.DialTimeout = time.Until(deadline)
 	}
@@ -91,6 +105,12 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 
 func connectError(err error) error {
 	var ex *clickhouse.Exception
+	var verify *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	var alert tls.AlertError
+	if errors.As(err, &verify) || errors.As(err, &record) || errors.As(err, &alert) {
+		return wire.Errorf(wire.KindTLS, "%v", err)
+	}
 	if errors.As(err, &ex) {
 		kind := wire.KindConnect
 		if ex.Code == codeAuthenticationFailed || ex.Code == codeUnknownUser {

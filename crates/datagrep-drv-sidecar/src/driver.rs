@@ -237,7 +237,7 @@ impl Driver for SidecarDriver {
     }
 }
 
-// scheme://user:password@host:port/<path_key>
+// scheme://user:password@host:port/<path_key>[?secure=true]
 pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfig, ConfigError> {
     let invalid = |reason: &str| ConfigError::InvalidUrl {
         reason: reason.to_string(),
@@ -251,8 +251,16 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
             manifest.display_name
         )));
     }
+    let rest = rest.split('#').next().unwrap_or("");
+    let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let path = path.split(['?', '#']).next().unwrap_or("");
+    let tls = url_tls(query)?;
+    if tls && manifest.tls_port.is_none() {
+        return Err(invalid(&format!(
+            "the URL asks for TLS, which the {} engine does not offer yet",
+            manifest.display_name
+        )));
+    }
     let mut values = BTreeMap::new();
     let host_port = match authority.rsplit_once('@') {
         Some((userinfo, host_port)) => {
@@ -275,7 +283,10 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
             let port: u16 = p.parse().map_err(|_| invalid("port is not a number"))?;
             (h, port)
         }
-        None => (host_port, manifest.default_port),
+        None => match manifest.tls_port {
+            Some(port) if tls => (host_port, port),
+            _ => (host_port, manifest.default_port),
+        },
     };
     if host.is_empty() {
         return Err(invalid("missing host"));
@@ -288,10 +299,34 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
             ConfigValue::Str(percent_decode(path)?),
         );
     }
+    if manifest.tls_port.is_some() {
+        values.insert("tls".into(), ConfigValue::Bool(tls));
+    }
     Ok(ConnectionConfig {
         driver: Arc::from(manifest.id),
         values,
     })
+}
+
+// `secure` and `tls` both ask for TLS; a value that is neither true nor false is an error, not plaintext.
+fn url_tls(query: &str) -> Result<bool, ConfigError> {
+    let mut tls = false;
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, "true"));
+        if !matches!(key, "secure" | "tls") {
+            continue;
+        }
+        tls = match value {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            other => {
+                return Err(ConfigError::InvalidUrl {
+                    reason: format!("`{key}={other}` is neither true nor false"),
+                })
+            }
+        };
+    }
+    Ok(tls)
 }
 
 fn percent_decode(s: &str) -> Result<String, ConfigError> {
@@ -321,7 +356,7 @@ fn percent_decode(s: &str) -> Result<String, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::ORACLE;
+    use crate::manifest::{CLICKHOUSE, ORACLE};
 
     #[test]
     fn oracle_urls_fill_the_schema_fields() {
@@ -344,6 +379,47 @@ mod tests {
         assert!(parse_url(&ORACLE, "postgres://h/db").is_err());
         assert!(parse_url(&ORACLE, "oracle://h:notaport/x").is_err());
         assert!(parse_url(&ORACLE, "oracle://u:%zz@h/x").is_err());
+    }
+
+    #[test]
+    fn a_url_that_asks_for_tls_gets_it_or_an_error_never_plaintext() {
+        let tls = |url: &str| parse_url(&CLICKHOUSE, url).map(|c| c.values.get("tls").cloned());
+        let port = |url: &str| parse_url(&CLICKHOUSE, url).unwrap().values["port"].clone();
+        assert_eq!(
+            tls("clickhouse://h/db").unwrap(),
+            Some(ConfigValue::Bool(false))
+        );
+        for on in [
+            "clickhouse://h/db?secure=true",
+            "clickhouse://h?secure=1",
+            "clickhouse://h:9440/db?tls=true#x",
+            "clickhouse://u:p@h/db?compress=lz4&secure",
+        ] {
+            assert_eq!(tls(on).unwrap(), Some(ConfigValue::Bool(true)), "{on}");
+        }
+        assert_eq!(
+            port("clickhouse://h/db?secure=true"),
+            ConfigValue::Num(9440.0)
+        );
+        assert_eq!(
+            port("clickhouse://h:9000/db?secure=true"),
+            ConfigValue::Num(9000.0)
+        );
+        assert_eq!(port("clickhouse://h/db"), ConfigValue::Num(9000.0));
+        assert!(tls("clickhouse://h/db?secure=yes").is_err());
+        assert!(parse_url(&ORACLE, "oracle://h/svc?secure=true").is_err());
+        assert!(!parse_url(&ORACLE, "oracle://h/svc")
+            .unwrap()
+            .values
+            .contains_key("tls"));
+    }
+
+    #[test]
+    fn only_an_engine_with_tls_offers_the_field() {
+        let has_tls =
+            |m: &EngineManifest| m.config_schema().fields.iter().any(|f| &*f.key == "tls");
+        assert!(has_tls(&CLICKHOUSE));
+        assert!(!has_tls(&ORACLE));
     }
 
     #[test]
@@ -370,15 +446,22 @@ mod tests {
 
     #[test]
     fn every_schema_key_the_url_fills_is_declared() {
-        let keys: Vec<String> = ORACLE
-            .config_schema()
-            .fields
-            .iter()
-            .map(|f| f.key.to_string())
-            .collect();
-        let cfg = parse_url(&ORACLE, "oracle://u:p@h:1/s").unwrap();
-        for k in cfg.values.keys() {
-            assert!(keys.contains(k), "{k} is not in the schema");
+        for manifest in crate::manifest::ENGINES {
+            let keys: Vec<String> = manifest
+                .config_schema()
+                .fields
+                .iter()
+                .map(|f| f.key.to_string())
+                .collect();
+            let url = format!("{}://u:p@h:1/s", manifest.url_schemes[0]);
+            let cfg = parse_url(manifest, &url).unwrap();
+            for k in cfg.values.keys() {
+                assert!(
+                    keys.contains(k),
+                    "{}: {k} is not in the schema",
+                    manifest.id
+                );
+            }
         }
     }
 }
