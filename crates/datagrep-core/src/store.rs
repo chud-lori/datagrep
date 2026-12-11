@@ -8,18 +8,16 @@ use std::time::Instant;
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use datagrep_api::driver::{Batch, Payload, Row};
-use datagrep_api::shape::{
-    FieldDef, FieldFlags, GraphChunk, LogicalType, RowSchema, SchemaDelta, Shape,
-};
+use datagrep_api::shape::{FieldDef, FieldFlags, LogicalType, RowSchema, SchemaDelta, Shape};
 use datagrep_api::value::Value;
 use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
-use crate::convert::{display_value, BatchConverter};
+use crate::convert::BatchConverter;
 use crate::feeder::{FeedState, FeederHandle, ParkReason};
-use crate::format::value_to_json;
+use crate::format::{graph_rows, graph_schema};
 use crate::lock;
 use crate::spill::{SpillReader, SpillWriter};
 
@@ -778,56 +776,6 @@ fn table(
     })
 }
 
-// A graph is shown as a table: one row per node, then one per relationship.
-fn graph_schema() -> RowSchema {
-    let field = |name: &str, logical| FieldDef {
-        name: Arc::from(name),
-        logical,
-        flags: FieldFlags::NULLABLE,
-        native_type: None,
-    };
-    RowSchema {
-        fields: vec![
-            field("kind", LogicalType::Str),
-            field("id", LogicalType::Str),
-            field("label", LogicalType::Str),
-            field("start", LogicalType::Str),
-            field("end", LogicalType::Str),
-            field("properties", LogicalType::Json),
-        ],
-        identity: None,
-    }
-}
-
-fn graph_rows(chunk: GraphChunk) -> Vec<Row> {
-    let nodes = chunk.nodes.iter().map(|n| graph_row("node", n));
-    let edges = chunk.edges.iter().map(|e| graph_row("relationship", e));
-    nodes.chain(edges).collect()
-}
-
-fn graph_row(kind: &str, element: &Value) -> Row {
-    let field = |name: &str| match element {
-        Value::Document(doc) => doc.get(name).cloned().unwrap_or(Value::Null),
-        _ => Value::Null,
-    };
-    let label = match field("labels") {
-        Value::Array(labels) => {
-            let names: Vec<String> = labels.iter().filter_map(display_value).collect();
-            Value::Str(names.join(":").into())
-        }
-        _ => field("type"),
-    };
-    let properties = value_to_json(&field("properties")).to_string();
-    vec![
-        Value::Str(kind.into()),
-        field("elementId"),
-        label,
-        field("startElementId"),
-        field("endElementId"),
-        Value::Json(properties.into()),
-    ]
-}
-
 async fn admit(shared: &Arc<StoreShared>, bytes: usize, cancel: &CancellationToken) -> bool {
     let mut parked = false;
     loop {
@@ -969,6 +917,7 @@ mod tests {
     use crate::testing::{mock_row_schema, MockCursor, MockPayload, MockPlan};
     use arrow_array::{Array, StringArray};
     use datagrep_api::driver::Cursor;
+    use datagrep_api::shape::GraphChunk;
     use std::time::Duration;
 
     async fn until(deadline_ms: u64, mut cond: impl FnMut() -> bool) -> bool {
