@@ -744,6 +744,121 @@ async fn read_only_refuses_grid_edits_and_writable_transactions() {
         .ok();
 }
 
+// Run against a server started with `-c standard_conforming_strings=off` to cover the hostile default.
+#[tokio::test]
+#[ignore]
+async fn lexing_stays_pinned_whatever_the_server_or_a_statement_sets() {
+    const SHOW_SCS: &str = "SHOW standard_conforming_strings";
+    let conn = connect().await;
+    let on = Value::Str(Arc::from("on"));
+    assert_eq!(
+        scalar(conn.as_ref(), SHOW_SCS).await,
+        on,
+        "a fresh session is pinned"
+    );
+
+    for sql in [
+        "SET standard_conforming_strings = off",
+        "SET SESSION standard_conforming_strings TO off",
+        "SELECT set_config('standard_conforming_strings', 'off', false)",
+        "DO $$ BEGIN PERFORM set_config('standard_conforming_strings', 'off', false); END $$",
+        "RESET ALL",
+        "DISCARD ALL",
+    ] {
+        conn.execute(Request::native(sql)).await.expect(sql);
+        assert_eq!(
+            scalar(conn.as_ref(), SHOW_SCS).await,
+            on,
+            "re-pinned after `{sql}`"
+        );
+    }
+
+    let tx = conn
+        .begin(datagrep_api::TxOpts::default())
+        .await
+        .expect("begin");
+    assert!(
+        tx.execute(Request::native(
+            "SET LOCAL standard_conforming_strings = off"
+        ))
+        .await
+        .is_err(),
+        "a transaction changed the lexing"
+    );
+    tx.rollback().await.ok();
+    let tx = conn
+        .begin(datagrep_api::TxOpts::default())
+        .await
+        .expect("begin");
+    tx.execute(Request::native(
+        "DO $$ BEGIN PERFORM set_config('standard_conforming_strings', 'off', false); END $$",
+    ))
+    .await
+    .expect("do block");
+    tx.commit().await.expect("commit");
+    assert_eq!(
+        scalar(conn.as_ref(), SHOW_SCS).await,
+        on,
+        "re-pinned after a transaction"
+    );
+
+    let ident = |v: Value| match v {
+        Value::Str(name) => datagrep_drv_postgres::sql::quote_ident(&name).unwrap(),
+        other => panic!("expected a name, got {other:?}"),
+    };
+    let role = ident(scalar(conn.as_ref(), "SELECT current_user::text").await);
+    let db = ident(scalar(conn.as_ref(), "SELECT current_database()::text").await);
+    for sql in [
+        format!("ALTER ROLE {role} SET standard_conforming_strings = off"),
+        format!("ALTER DATABASE {db} SET standard_conforming_strings = off"),
+    ] {
+        conn.execute(Request::native(sql.as_str()))
+            .await
+            .expect(&sql);
+        let fresh = connect().await;
+        assert_eq!(
+            scalar(fresh.as_ref(), SHOW_SCS).await,
+            on,
+            "pinned despite `{sql}`"
+        );
+        fresh.close().await.ok();
+    }
+    conn.execute(Request::native(format!(
+        "ALTER ROLE {role} RESET standard_conforming_strings"
+    )))
+    .await
+    .ok();
+    conn.execute(Request::native(format!(
+        "ALTER DATABASE {db} RESET standard_conforming_strings"
+    )))
+    .await
+    .ok();
+
+    conn.set_read_only(true).await.expect("set read only");
+    for sql in [
+        "SET standard_conforming_strings = off",
+        "SET LOCAL standard_conforming_strings = off",
+        "SELECT set_config('standard_conforming_strings', 'off', false)",
+        "RESET standard_conforming_strings",
+    ] {
+        assert!(
+            conn.execute(Request::native(sql)).await.is_err(),
+            "read-only ran `{sql}`"
+        );
+    }
+    conn.execute(Request::native(
+        "DO $$ BEGIN PERFORM set_config('standard_conforming_strings', 'off', false); END $$",
+    ))
+    .await
+    .expect("a settings-only DO block runs read-only");
+    assert_eq!(
+        scalar(conn.as_ref(), SHOW_SCS).await,
+        on,
+        "re-pinned after a read-only DO block"
+    );
+    conn.set_read_only(false).await.expect("back to read-write");
+}
+
 #[tokio::test]
 #[ignore]
 async fn non_select_returns_ack_shape_without_a_portal() {

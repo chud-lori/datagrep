@@ -134,11 +134,23 @@ fn scan_simple_quoted(bytes: &[u8], start: usize, quote: u8, backslash_escapes: 
 }
 
 // Postgres `E'...'`: the `E` must stand alone, or `SOME'x'` would count.
-fn is_escape_string_prefix(bytes: &[u8], quote: usize) -> bool {
+pub(super) fn is_escape_string_prefix(bytes: &[u8], quote: usize) -> bool {
     let Some(prefix) = quote.checked_sub(1) else {
         return false;
     };
     matches!(bytes[prefix], b'E' | b'e')
+        && !prefix
+            .checked_sub(1)
+            .is_some_and(|p| is_ident_byte(bytes[p]))
+}
+
+// Postgres `U&'...'`, which the server refuses outright when standard_conforming_strings is off.
+pub(super) fn is_unicode_string_prefix(bytes: &[u8], quote: usize) -> bool {
+    let Some(prefix) = quote.checked_sub(2) else {
+        return false;
+    };
+    bytes[prefix + 1] == b'&'
+        && matches!(bytes[prefix], b'U' | b'u')
         && !prefix
             .checked_sub(1)
             .is_some_and(|p| is_ident_byte(bytes[p]))

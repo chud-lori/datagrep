@@ -1,6 +1,8 @@
 use datagrep_api::SqlDialect;
 
-use super::lexer::{lex_chunks, Chunk, QuoteKind};
+use super::lexer::{
+    is_escape_string_prefix, is_unicode_string_prefix, lex_chunks, Chunk, QuoteKind,
+};
 use crate::StatementClass;
 
 enum Lexeme<'a> {
@@ -75,8 +77,26 @@ pub fn classify(stmt: &str, dialect: SqlDialect) -> StatementClass {
         StatementClass::Read if dialect == SqlDialect::Clickhouse && stmt.contains('$') => {
             StatementClass::Unknown
         }
+        StatementClass::Read if dialect == SqlDialect::Postgres && has_plain_backslash(stmt) => {
+            StatementClass::Unknown
+        }
         class => class,
     }
+}
+
+// With standard_conforming_strings off the server reads `\'` in a plain '' string as an escaped quote.
+fn has_plain_backslash(stmt: &str) -> bool {
+    lex_chunks(stmt, SqlDialect::Postgres)
+        .into_iter()
+        .any(|chunk| match chunk {
+            Chunk::Quoted(r, QuoteKind::SingleString) => {
+                let bytes = stmt.as_bytes();
+                !is_escape_string_prefix(bytes, r.start)
+                    && !is_unicode_string_prefix(bytes, r.start)
+                    && stmt[r].contains('\\')
+            }
+            _ => false,
+        })
 }
 
 // A custom DELIMITER leaves `;` inside one piece, and the server runs what follows it.
@@ -810,7 +830,7 @@ mod tests {
         let hash_comment = "SELECT 1 # '\n, (SELECT 1 INTO OUTFILE '/tmp/x') -- '";
         assert_eq!(super::classify(escaped_quote, SqlDialect::Mysql), Write);
         assert_eq!(super::classify(hash_comment, SqlDialect::Mysql), Write);
-        assert_eq!(classify(escaped_quote), Read);
+        assert_eq!(classify(escaped_quote), Unknown);
         assert_eq!(classify(hash_comment), Read);
         assert_eq!(
             super::classify("SELECT `sleep`(5)", SqlDialect::Mysql),
@@ -825,6 +845,35 @@ mod tests {
                 r"SELECT `into`, 'it\'s into' FROM t # for update",
                 SqlDialect::Mysql
             ),
+            Read
+        );
+    }
+
+    #[test]
+    fn a_plain_postgres_string_with_a_backslash_is_not_a_read() {
+        for stmt in [
+            r"SELECT 'a\'' FROM t",
+            r"SELECT 'a\', 1 FROM t",
+            r"SELECT * FROM t WHERE name ~ '^\d+$'",
+            r"SELECT N'\'' FROM t",
+            r"SELECT 1 FROM t WHERE xu&'\' = 1",
+            r"SELECT 1 FROM t WHERE a = 'x\",
+        ] {
+            assert_eq!(classify(stmt), Unknown, "{stmt}");
+        }
+        for stmt in [
+            r"SELECT E'a\'' FROM t",
+            r"SELECT e'\\' FROM t",
+            r"SELECT U&'d\0061t' FROM t",
+            r"SELECT 'it''s' FROM t",
+            r"SELECT $$a\$$ FROM t",
+            r#"SELECT "a\" FROM t"#,
+            r"SELECT 1 FROM t -- '\'",
+        ] {
+            assert_eq!(classify(stmt), Read, "{stmt}");
+        }
+        assert_eq!(
+            super::classify(r"SELECT 'a\'' FROM t", SqlDialect::Mysql),
             Read
         );
     }
