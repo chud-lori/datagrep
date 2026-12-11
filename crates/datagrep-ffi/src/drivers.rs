@@ -1,6 +1,10 @@
+use std::ffi::c_char;
 use std::sync::Arc;
 
 use datagrep_core::CoreApi;
+use serde_json::{json, Value};
+
+use crate::ffi_util::{guard_quiet, to_c_string};
 
 pub fn register_drivers(core: &CoreApi) {
     core.register_driver("sqlite", || {
@@ -40,22 +44,120 @@ pub fn driver_for(id: &str) -> Option<Arc<dyn datagrep_api::Driver>> {
     }
 }
 
+// What the connection dialogs need to offer a native engine; sidecar engines come from their manifest.
+struct NativeEngine {
+    id: &'static str,
+    display_name: &'static str,
+    scheme: &'static str,
+    aliases: &'static [&'static str],
+    tls_scheme: Option<&'static str>,
+    default_port: Option<u16>,
+    file_based: bool,
+    database_label: &'static str,
+    database_placeholder: &'static str,
+    example: &'static str,
+}
+
+// In picker order; sidecar engines follow.
+static NATIVE: &[NativeEngine] = &[
+    NativeEngine {
+        id: "postgres",
+        display_name: "PostgreSQL",
+        scheme: "postgres://",
+        aliases: &["postgresql://"],
+        tls_scheme: None,
+        default_port: Some(5432),
+        file_based: false,
+        database_label: "Database",
+        database_placeholder: "mydb",
+        example: "postgres://user@localhost:5432/mydb",
+    },
+    NativeEngine {
+        id: "mysql",
+        display_name: "MySQL",
+        scheme: "mysql://",
+        aliases: &["mariadb://"],
+        tls_scheme: None,
+        default_port: Some(3306),
+        file_based: false,
+        database_label: "Database",
+        database_placeholder: "mydb",
+        example: "mysql://user@localhost:3306/mydb",
+    },
+    NativeEngine {
+        id: "sqlite",
+        display_name: "SQLite",
+        scheme: "sqlite://",
+        aliases: &[],
+        tls_scheme: None,
+        default_port: None,
+        file_based: true,
+        database_label: "File",
+        database_placeholder: if cfg!(target_os = "macos") {
+            "/Users/me/data.db"
+        } else {
+            "/home/me/data.db"
+        },
+        example: if cfg!(target_os = "macos") {
+            "sqlite:///Users/me/data.db"
+        } else {
+            "sqlite:///home/me/data.db"
+        },
+    },
+    NativeEngine {
+        id: "redis",
+        display_name: "Redis",
+        scheme: "redis://",
+        aliases: &["rediss://"],
+        tls_scheme: None,
+        default_port: Some(6379),
+        file_based: false,
+        database_label: "Database index",
+        database_placeholder: "0",
+        example: "redis://localhost:6379/0",
+    },
+    NativeEngine {
+        id: "mongodb",
+        display_name: "MongoDB",
+        scheme: "mongodb://",
+        aliases: &["mongodb+srv://"],
+        tls_scheme: None,
+        default_port: Some(27017),
+        file_based: false,
+        database_label: "Database",
+        database_placeholder: "mydb",
+        example: "mongodb://localhost:27017/mydb",
+    },
+    NativeEngine {
+        id: "elasticsearch",
+        display_name: "Elasticsearch",
+        scheme: "http://",
+        aliases: &["elasticsearch://"],
+        tls_scheme: Some("https://"),
+        default_port: Some(9200),
+        file_based: false,
+        database_label: "Default index",
+        database_placeholder: "optional",
+        example: "http://localhost:9200",
+    },
+];
+
+impl NativeEngine {
+    fn schemes(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.scheme)
+            .chain(self.aliases.iter().copied())
+            .chain(self.tls_scheme)
+    }
+}
+
 pub fn driver_for_url(url: &str) -> Option<(&'static str, Arc<dyn datagrep_api::Driver>)> {
-    let id = if url == ":memory:" || url.starts_with("sqlite://") {
+    let id = if url == ":memory:" {
         "sqlite"
-    } else if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-        "postgres"
-    } else if url.starts_with("redis://") || url.starts_with("rediss://") {
-        "redis"
-    } else if url.starts_with("mongodb://") || url.starts_with("mongodb+srv://") {
-        "mongodb"
-    } else if url.starts_with("mysql://") || url.starts_with("mariadb://") {
-        "mysql"
-    } else if url.starts_with("elasticsearch://")
-        || url.starts_with("http://")
-        || url.starts_with("https://")
+    } else if let Some(e) = NATIVE
+        .iter()
+        .find(|e| e.schemes().any(|s| url.starts_with(s)))
     {
-        "elasticsearch"
+        e.id
     } else {
         datagrep_drv_sidecar::manifest_for_url(url)?.id
     };
@@ -63,16 +165,52 @@ pub fn driver_for_url(url: &str) -> Option<(&'static str, Arc<dyn datagrep_api::
 }
 
 pub fn known_driver_ids() -> Vec<&'static str> {
-    let native = [
-        "sqlite",
-        "postgres",
-        "redis",
-        "mongodb",
-        "mysql",
-        "elasticsearch",
-    ];
     let sidecars = datagrep_drv_sidecar::ENGINES.iter().map(|m| m.id);
-    native.into_iter().chain(sidecars).collect()
+    NATIVE.iter().map(|e| e.id).chain(sidecars).collect()
+}
+
+// Every engine this build can open, in picker order, as the connection dialogs describe it.
+pub fn engines_json() -> Value {
+    let native = NATIVE.iter().map(|e| {
+        json!({
+            "id": e.id,
+            "display_name": e.display_name,
+            "origin": "native",
+            "scheme": e.scheme,
+            "aliases": e.aliases,
+            "tls_scheme": e.tls_scheme,
+            "default_port": e.default_port,
+            "file_based": e.file_based,
+            "database_label": e.database_label,
+            "database_placeholder": e.database_placeholder,
+            "example": e.example,
+        })
+    });
+    let sidecars = datagrep_drv_sidecar::ENGINES.iter().map(|m| {
+        let schemes: Vec<String> = m.url_schemes.iter().map(|s| format!("{s}://")).collect();
+        json!({
+            "id": m.id,
+            "display_name": m.display_name,
+            "origin": "sidecar",
+            "scheme": schemes[0],
+            "aliases": schemes[1..],
+            // TLS is the URL's `?secure=true`, not a scheme of its own.
+            "tls_scheme": null,
+            "default_port": m.default_port,
+            "file_based": false,
+            "database_label": m.path_label,
+            "database_placeholder": "",
+            "example": format!("{}user@localhost:{}/{}", schemes[0], m.default_port, m.path_key),
+        })
+    });
+    Value::Array(native.chain(sidecars).collect())
+}
+
+#[no_mangle]
+pub extern "C" fn datagrep_engines_json() -> *mut c_char {
+    guard_quiet(std::ptr::null_mut(), || {
+        to_c_string(engines_json().to_string())
+    })
 }
 
 #[cfg(test)]
@@ -130,6 +268,52 @@ mod tests {
             let (_, driver) = driver_for_url(url).expect("routed");
             assert!(driver.parse_url(url).is_ok(), "{url}");
         }
+    }
+
+    #[test]
+    fn every_listed_engine_routes_back_to_itself() {
+        let raw = datagrep_engines_json();
+        // SAFETY: just returned by the ABI, freed once below.
+        let text = unsafe { std::ffi::CStr::from_ptr(raw) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { crate::datagrep_string_free(raw) };
+        let engines: Vec<Value> = serde_json::from_str(&text).unwrap();
+        let ids: Vec<&str> = engines.iter().map(|e| e["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, known_driver_ids());
+        for e in &engines {
+            let id = e["id"].as_str().unwrap();
+            let mut schemes = vec![e["scheme"].as_str().unwrap()];
+            schemes.extend(
+                e["aliases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|a| a.as_str().unwrap()),
+            );
+            schemes.extend(e["tls_scheme"].as_str());
+            for scheme in schemes {
+                let url = format!("{scheme}x");
+                assert_eq!(driver_for_url(&url).map(|(i, _)| i), Some(id), "{url}");
+            }
+            let example = e["example"].as_str().unwrap();
+            assert_eq!(
+                driver_for_url(example).map(|(i, _)| i),
+                Some(id),
+                "{example}"
+            );
+            assert!(
+                e["display_name"].as_str().is_some_and(|n| !n.is_empty()),
+                "{id}"
+            );
+        }
+        let clickhouse = engines.iter().find(|e| e["id"] == "clickhouse").unwrap();
+        assert_eq!(clickhouse["origin"], "sidecar");
+        assert_eq!(clickhouse["scheme"], "clickhouse://");
+        assert_eq!(clickhouse["default_port"], 9000);
+        assert_eq!(clickhouse["database_label"], "Database");
+        assert_eq!(engines[0]["display_name"], "PostgreSQL");
     }
 
     #[test]

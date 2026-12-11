@@ -15,6 +15,15 @@ DatagrepCore* datagrep_core_new(const char* profiles_db_path, char** err_out);
 void     datagrep_core_free(DatagrepCore*);
 void     datagrep_string_free(char*);            // frees any char* this API returned
 
+// ---- engines ---------------------------------------------------------
+// Every engine this build can open, in picker order. Pure. Caller frees. JSON:
+// [{"id":..,"display_name":..,"origin":"native"|"sidecar",
+//   "scheme":"postgres://","aliases":["postgresql://"],"tls_scheme":"https://"|null,
+//   "default_port":5432|null,"file_based":bool,
+//   "database_label":..,"database_placeholder":..,"example":..}]
+// A sidecar engine is listed even when its helper binary is missing; connecting says so.
+char* datagrep_engines_json(void);
+
 // ---- profiles --------------------------------------------------------
 // Returns JSON:
 // [{"name":..,"driver":..,"read_only":bool,
