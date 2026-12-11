@@ -111,6 +111,16 @@ else
     fail_gate "sidecar/go.mod must pin a patch-level toolchain (go 1.N.P or toolchain go1.N.P)"
   fi
 
+  # govulncheck below scans the go.mod toolchain, so it only covers the Flatpak build when both pin the same Go.
+  mod_go="$(awk '$1 == "go" { g = $2 } $1 == "toolchain" { t = substr($2, 3) } END { print (t != "" ? t : g) }' "${sidecar_dir}/go.mod")"
+  flatpak_go="$(grep -oE 'go1\.[0-9]+\.[0-9]+\.linux-' "${repo_root}/packaging/flatpak/io.github.chud_lori.datagrep.yml" \
+    | sed -e 's/^go//' -e 's/\.linux-$//' | sort -u || true)"
+  if [[ "${flatpak_go}" == "${mod_go}" ]]; then
+    echo "flatpak go ${flatpak_go} matches sidecar/go.mod: OK"
+  else
+    fail_gate "Flatpak manifest Go (${flatpak_go//$'\n'/, }) must equal the Go sidecar/go.mod pins (${mod_go})"
+  fi
+
   gofmt_out="$(gofmt -l "${sidecar_dir}")"
   if [[ -z "${gofmt_out}" ]]; then
     echo "gofmt: OK"

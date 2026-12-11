@@ -21,7 +21,6 @@ sdk: org.gnome.Sdk
 # base), not from rustup: rustup cannot run in the offline sandbox.
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
-  - org.freedesktop.Sdk.Extension.golang
 # The GTK4 app. The CLI is installed alongside it and stays reachable with
 # `flatpak run --command=datagrep-cli io.github.chud_lori.datagrep`.
 command: datagrep
@@ -52,7 +51,7 @@ modules:
   - name: datagrep
     buildsystem: simple
     build-options:
-      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/golang/bin
+      append-path: /usr/lib/sdk/rust-stable/bin:/run/build/datagrep/go/bin
       env:
         CARGO_HOME: /run/build/datagrep/cargo
         # go-sources.json lays the module graph out as a local proxy; go.sum still verifies it.
@@ -92,3 +91,14 @@ modules:
           - ui/macos/.build
       - cargo-sources.json
       - go-sources.json
+      # Pinned Go, not the golang SDK extension, whose version floats; ci/gates.sh holds it equal to sidecar/go.mod.
+      - type: archive
+        only-arches: [x86_64]
+        url: https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+        sha256: 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+        dest: go
+      - type: archive
+        only-arches: [aarch64]
+        url: https://go.dev/dl/go1.27.5.linux-arm64.tar.gz
+        sha256: 6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
+        dest: go
