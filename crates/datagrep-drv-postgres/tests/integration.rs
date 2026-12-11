@@ -626,6 +626,65 @@ async fn read_only_binds_every_pooled_session_not_just_the_first() {
 
 #[tokio::test]
 #[ignore]
+async fn a_routine_cannot_lift_read_only_from_inside() {
+    let conn = connect().await;
+    for sql in [
+        "DROP TABLE IF EXISTS datagrep_ro_call",
+        "CREATE TABLE datagrep_ro_call (id int)",
+        "CREATE OR REPLACE PROCEDURE datagrep_ro_lift() LANGUAGE plpgsql AS $$ BEGIN \
+         PERFORM set_config('default_transaction_read_only', 'off', false); END $$",
+        "CREATE OR REPLACE PROCEDURE datagrep_ro_lift_commit_write() LANGUAGE plpgsql AS $$ BEGIN \
+         PERFORM set_config('default_transaction_read_only', 'off', false); COMMIT; \
+         INSERT INTO datagrep_ro_call VALUES (1); END $$",
+    ] {
+        conn.execute(Request::native(sql)).await.expect(sql);
+    }
+    conn.set_read_only(true).await.expect("set read only");
+
+    assert!(
+        conn.execute(Request::native("CALL datagrep_ro_lift_commit_write()"))
+            .await
+            .is_err(),
+        "a procedure committed its way out of read-only"
+    );
+    conn.execute(Request::native("CALL datagrep_ro_lift()"))
+        .await
+        .expect("a procedure that only changes settings still runs");
+    assert!(
+        conn.execute(Request::native("INSERT INTO datagrep_ro_call VALUES (2)"))
+            .await
+            .is_err(),
+        "read-only was lifted by an earlier procedure"
+    );
+
+    conn.set_read_only(false).await.expect("back to read-write");
+    let mut cursor = conn
+        .execute(Request::native(
+            "SELECT count(*)::int8 FROM datagrep_ro_call",
+        ))
+        .await
+        .expect("count");
+    let batch = cursor
+        .next_batch(FetchHint::default())
+        .await
+        .expect("batch")
+        .expect("rows");
+    let datagrep_api::driver::Payload::Rows(rows) = batch.payload else {
+        panic!("expected rows");
+    };
+    assert_eq!(rows, vec![vec![Value::I64(0)]], "nothing was written");
+    drop(cursor);
+    for sql in [
+        "DROP PROCEDURE datagrep_ro_lift",
+        "DROP PROCEDURE datagrep_ro_lift_commit_write",
+        "DROP TABLE datagrep_ro_call",
+    ] {
+        conn.execute(Request::native(sql)).await.ok();
+    }
+}
+
+#[tokio::test]
+#[ignore]
 async fn non_select_returns_ack_shape_without_a_portal() {
     let conn = connect().await;
     conn.execute(Request::native("DROP TABLE IF EXISTS datagrep_ack_test"))

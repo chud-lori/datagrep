@@ -1020,11 +1020,11 @@ final class ResultsViewController: NSViewController, NSTableViewDataSource, NSTa
 
         let truncated = rowList.count > GridCopy.maxRows
         let wanted = truncated ? Array(rowList.prefix(GridCopy.maxRows)) : rowList
-        var lines: [String] = [cols.map(\.name).joined(separator: "\t")]
+        var lines: [String] = [GridCopy.tsvLine(cols.map(\.name))]
         lines.reserveCapacity(wanted.count + 1)
         for r in wanted {
             guard let win = pager.window(for: UInt64(r)) else { continue }
-            lines.append(cols.map { rawText(win, row: r, col: $0.index) }.joined(separator: "\t"))
+            lines.append(GridCopy.tsvLine(cols.map { rawText(win, row: r, col: $0.index) }))
         }
         return (
             lines.joined(separator: "\n"),
@@ -1172,9 +1172,9 @@ final class ResultsViewController: NSViewController, NSTableViewDataSource, NSTa
     @objc private func ctxCopyRowTSV(_ sender: Any?) {
         guard let c = ctx(sender) else { return }
         let cols = visibleColumnPairs()
-        let line = cols.map { rawText(c.win, row: c.row, col: $0.index) }.joined(separator: "\t")
+        let line = GridCopy.tsvLine(cols.map { rawText(c.win, row: c.row, col: $0.index) })
         copyToPasteboard(
-            cols.map(\.name).joined(separator: "\t") + "\n" + line, label: "row copied as TSV")
+            GridCopy.tsvLine(cols.map(\.name)) + "\n" + line, label: "row copied as TSV")
     }
 
     @objc private func ctxCopyColumn(_ sender: Any?) {

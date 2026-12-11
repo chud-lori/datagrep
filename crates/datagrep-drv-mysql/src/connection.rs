@@ -17,6 +17,7 @@ use datagrep_api::request::{DdlOp, ExecOpts, Mutation, MutationBatch, Op, Reques
 use datagrep_api::value::Value;
 
 use datagrep_lang::sql::{classifier, splitter};
+use datagrep_lang::StatementClass;
 
 use crate::actor::{self, ActorCmd, ExecOutcome};
 use crate::canceller::MySqlCanceller;
@@ -184,12 +185,20 @@ impl MySqlConnection {
         }
     }
 
-    async fn execute_compiled(&self, compiled: Compiled) -> Result<Box<dyn Cursor>, DbError> {
+    async fn execute_compiled(
+        &self,
+        compiled: Compiled,
+        contained: bool,
+    ) -> Result<Box<dyn Cursor>, DbError> {
         let guard = self.conn.clone().lock_owned().await;
         if guard.is_none() {
             return Err(DbError::Closed);
         }
-        let cmd_tx = actor::spawn_simple(guard, self.flavor);
+        let cmd_tx = if contained {
+            actor::spawn_contained(guard, self.flavor)
+        } else {
+            actor::spawn_simple(guard, self.flavor)
+        };
         let (reply_tx, reply_rx) = oneshot::channel();
         cmd_tx
             .send(ActorCmd::Execute {
@@ -332,6 +341,17 @@ pub(crate) fn refuse_lifting_read_only(
     }
 }
 
+// A routine or function call can switch read-only off from inside, where no statement text shows it.
+pub(crate) fn needs_containment(compiled: &Compiled, read_only: bool) -> bool {
+    read_only
+        && compiled.statements.iter().any(|stmt| {
+            !matches!(
+                classifier::classify(stmt, datagrep_api::SqlDialect::Mysql),
+                StatementClass::Read | StatementClass::Tcl
+            )
+        })
+}
+
 pub(crate) fn split_statements(text: &str) -> Vec<String> {
     splitter::split(text, datagrep_api::SqlDialect::Mysql)
         .into_iter()
@@ -376,13 +396,15 @@ impl Connection for MySqlConnection {
             }
         }
         let compiled = Self::compile(&req, self.flavor)?;
-        refuse_lifting_read_only(&compiled, self.read_only.load(Ordering::Acquire))?;
+        let read_only = self.read_only.load(Ordering::Acquire);
+        refuse_lifting_read_only(&compiled, read_only)?;
+        let contained = needs_containment(&compiled, read_only);
         tracing::debug!(
             statements = compiled.statements.len(),
             param_count = compiled.params.len(),
             "compiled request"
         );
-        self.execute_compiled(compiled).await
+        self.execute_compiled(compiled, contained).await
     }
 
     fn canceller(&self) -> Arc<dyn Canceller> {
@@ -487,6 +509,44 @@ mod tests {
                 refuse_lifting_read_only(&compiled(text), true).is_err(),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn read_only_contains_every_statement_not_proven_a_read() {
+        let compiled =
+            |text: &str| MySqlConnection::compile(&Request::native(text), Flavor::MySql).unwrap();
+        for text in [
+            "CALL report()",
+            "SELECT 1; CALL app.report(7)",
+            "SELECT my_udf(id) FROM t",
+            "DO my_udf()",
+        ] {
+            assert!(needs_containment(&compiled(text), true), "{text}");
+            assert!(!needs_containment(&compiled(text), false), "{text}");
+        }
+        for text in ["SELECT * FROM t WHERE id = 1", "SHOW TABLES", "BEGIN"] {
+            assert!(!needs_containment(&compiled(text), true), "{text}");
+        }
+        let scan = Request::Op(Op::Scan {
+            path: ObjectPath::new(vec![StdArc::from("app"), StdArc::from("users")]),
+            filter: Some(Predicate::Eq {
+                field: FieldPath::field("id"),
+                value: Value::I64(7),
+            }),
+            order: vec![],
+            project: None,
+            limit: Some(10),
+            resume: None,
+        });
+        let count = Request::Op(Op::Count {
+            path: ObjectPath::new(vec![StdArc::from("app"), StdArc::from("users")]),
+            filter: None,
+            exact: true,
+        });
+        for req in [scan, count] {
+            let c = MySqlConnection::compile(&req, Flavor::MySql).unwrap();
+            assert!(!needs_containment(&c, true), "{:?}", c.statements);
         }
     }
 

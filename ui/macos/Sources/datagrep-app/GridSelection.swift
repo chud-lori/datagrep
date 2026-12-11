@@ -55,4 +55,28 @@ enum GridCopy {
         let c = columns == 1 ? "1 column" : "\(columns) columns"
         return truncated ? "copied first \(r) × \(c) (selection capped)" : "copied \(r) × \(c)"
     }
+
+    static func tsvLine(_ cells: [String]) -> String {
+        cells.map(tsvField).joined(separator: "\t")
+    }
+
+    /// The Rust CsvSink's field rule: prefix what a spreadsheet would run as a formula, then quote.
+    static func tsvField(_ text: String) -> String {
+        var field = text
+        if let first = field.unicodeScalars.first, "=+-@\t\r".unicodeScalars.contains(first),
+            !parsesAsRustF64(field)
+        {
+            field = "'" + field
+        }
+        guard field.unicodeScalars.contains(where: { "\t\"\n\r".unicodeScalars.contains($0) })
+        else { return field }
+        return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
+    // Swift's Double(_:) also takes hex floats and "snan", which Rust's f64 parser refuses.
+    private static func parsesAsRustF64(_ s: String) -> Bool {
+        s.range(
+            of: #"\A[+-]?(inf|infinity|nan|([0-9]+\.?[0-9]*|\.[0-9]+)(e[+-]?[0-9]+)?)\z"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
+    }
 }

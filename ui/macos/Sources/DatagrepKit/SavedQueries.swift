@@ -90,7 +90,13 @@ public final class SavedQueryStore: @unchecked Sendable {
     public init(directory: URL = SavedQueryStore.defaultDirectory) {
         self.directory = directory
         try? FileManager.default.createDirectory(
-            at: directory, withIntermediateDirectories: true)
+            at: directory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        Self.restrictToOwner(directory, mode: 0o700)
+        for file in (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)) ?? [] {
+            Self.restrictToOwner(file, mode: 0o600)
+        }
     }
 
     private var sessionURL: URL { directory.appendingPathComponent("session.json") }
@@ -108,8 +114,10 @@ public final class SavedQueryStore: @unchecked Sendable {
     public func save(_ record: SavedQueryRecord, text: String) {
         let sql = sqlURL(for: record)
         try? text.write(to: sql, atomically: true, encoding: .utf8)
+        Self.restrictToOwner(sql, mode: 0o600)
         if let data = try? Self.encoder.encode(record) {
             try? data.write(to: sidecarURL(for: record), options: .atomic)
+            Self.restrictToOwner(sidecarURL(for: record), mode: 0o600)
         }
     }
 
@@ -121,6 +129,7 @@ public final class SavedQueryStore: @unchecked Sendable {
     public func saveSession(_ session: EditorSession) {
         guard let data = try? Self.encoder.encode(session) else { return }
         try? data.write(to: sessionURL, options: .atomic)
+        Self.restrictToOwner(sessionURL, mode: 0o600)
     }
 
     // MARK: - read
@@ -246,4 +255,9 @@ public final class SavedQueryStore: @unchecked Sendable {
     }()
 
     private static let decoder = JSONDecoder()
+
+    /// Tabs hold query text, so only the owner may read them.
+    private static func restrictToOwner(_ url: URL, mode: Int) {
+        try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+    }
 }

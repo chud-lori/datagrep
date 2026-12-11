@@ -97,7 +97,8 @@ impl PgConnection {
         let stmt = session.prepare(&text).await.map_err(map_pg_error)?;
         let is_select_ish = !stmt.columns().is_empty();
 
-        if !is_select_ish {
+        // In a READ ONLY transaction block a routine can neither COMMIT nor make its own transaction writable.
+        if !is_select_ish && !self.pool.read_only() {
             let bound: Vec<PgParam<'_>> = params.iter().map(PgParam).collect();
             let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = bound
                 .iter()
@@ -120,7 +121,13 @@ impl PgConnection {
             .map_err(|_| DbError::Closed)?;
         match reply_rx.await.map_err(|_| DbError::Closed)?? {
             ExecOutcome::Ack { affected } => {
-                Self::rollback(&cmd_tx).await;
+                // Only a read-only session gets here, so the commit can keep a SET but no write.
+                let (reply_tx, reply_rx) = oneshot::channel();
+                cmd_tx
+                    .send(ActorCmd::Commit { reply: reply_tx })
+                    .await
+                    .map_err(|_| DbError::Closed)?;
+                reply_rx.await.map_err(|_| DbError::Closed)??;
                 Ok(Box::new(AckCursor::new(affected)))
             }
             ExecOutcome::Cursor { portal_id, schema } => Ok(Box::new(PgCursor::new(
