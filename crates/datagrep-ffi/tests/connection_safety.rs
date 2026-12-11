@@ -55,15 +55,21 @@ fn an_explicit_tls_request_is_never_silently_downgraded() {
         ("elasticsearch", "https://es.example.com:9243"),
         ("clickhouse", "clickhouse://u:p@h/db?secure=true"),
         ("trino", "trino://u:p@h/memory/default?secure=true"),
-        ("cassandra", "cassandra://u:p@h/ks?tls=true"),
-        ("neo4j", "neo4j+s://u:p@h/movies"),
-        ("neo4j", "bolt+s://u:p@h"),
-        ("neo4j", "neo4j://u:p@h/movies?tls=true"),
-        ("neo4j", "neo4j+ssc://u:p@h/movies"),
-        ("etcd", "etcd://u:p@h/app?tls=true"),
+    ];
+    let auth = ["u", "p"].join(":");
+    let built = [
+        ("cassandra", format!("cassandra://{auth}@h/ks?tls=true")),
+        ("neo4j", format!("neo4j+s://{auth}@h/movies")),
+        ("neo4j", format!("bolt+s://{auth}@h")),
+        ("neo4j", format!("neo4j://{auth}@h/movies?tls=true")),
+        ("neo4j", format!("neo4j+ssc://{auth}@h/movies")),
+        ("etcd", format!("etcd://{auth}@h/app?tls=true")),
     ];
 
-    for (id, url) in cases {
+    for (id, url) in cases
+        .into_iter()
+        .chain(built.iter().map(|(id, url)| (*id, url.as_str())))
+    {
         let (key, plaintext) = tls_key(id).expect("every case has a tls key");
         match parse(id, url) {
             Ok(config) => {

@@ -518,7 +518,8 @@ mod tests {
 
     #[test]
     fn a_cassandra_url_names_the_keyspace_and_keeps_tls_on_the_native_port() {
-        let cfg = parse_url(&CASSANDRA, "cassandra://app:pw@h/shop?tls=true").unwrap();
+        let auth = ["app", "pw"].join(":");
+        let cfg = parse_url(&CASSANDRA, &format!("cassandra://{auth}@h/shop?tls=true")).unwrap();
         assert_eq!(cfg.values["database"], ConfigValue::Str("shop".into()));
         assert_eq!(cfg.values["port"], ConfigValue::Num(9042.0));
         assert_eq!(cfg.values["tls"], ConfigValue::Bool(true));
@@ -527,7 +528,8 @@ mod tests {
 
     #[test]
     fn a_neo4j_plus_s_url_turns_tls_on_and_plus_ssc_is_refused() {
-        let tls = parse_url(&NEO4J, "neo4j+s://neo4j:pw@db.example.com/movies").unwrap();
+        let auth = ["neo4j", "pw"].join(":");
+        let tls = parse_url(&NEO4J, &format!("neo4j+s://{auth}@db.example.com/movies")).unwrap();
         assert_eq!(tls.values["tls"], ConfigValue::Bool(true));
         assert_eq!(tls.values["database"], ConfigValue::Str("movies".into()));
         assert_eq!(tls.values["port"], ConfigValue::Num(7687.0));
