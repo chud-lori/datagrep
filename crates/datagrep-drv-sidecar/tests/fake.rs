@@ -27,6 +27,7 @@ static FAKE: EngineManifest = EngineManifest {
     path_label: "Database",
     levels: &[("schema", ObjectKind::Schema), ("table", ObjectKind::Table)],
     env: &[],
+    browse: "",
 };
 
 const PASSWORD: &str = "hunter2-sidecar-test";

@@ -24,6 +24,8 @@ pub struct EngineManifest {
     pub levels: &'static [(&'static str, ObjectKind)],
     // Extra variables the child may inherit on top of the shared allowlist.
     pub env: &'static [&'static str],
+    // What "Open table" runs: `{limit}` is the row count, `{object}` the quoted table path.
+    pub browse: &'static str,
 }
 
 pub static ORACLE: EngineManifest = EngineManifest {
@@ -48,6 +50,8 @@ pub static ORACLE: EngineManifest = EngineManifest {
         ("column", ObjectKind::Column),
     ],
     env: &[],
+    // The Oracle language has no directives, so the limit is in the statement.
+    browse: "SELECT * FROM {object} WHERE ROWNUM <= {limit}",
 };
 
 pub static CLICKHOUSE: EngineManifest = EngineManifest {
@@ -73,6 +77,7 @@ pub static CLICKHOUSE: EngineManifest = EngineManifest {
         ("column", ObjectKind::Column),
     ],
     env: &[],
+    browse: "-- @limit {limit}\nSELECT * FROM {object};",
 };
 
 pub static ENGINES: &[&EngineManifest] = &[&ORACLE, &CLICKHOUSE];
@@ -100,6 +105,37 @@ impl EngineManifest {
             identifier_quote: self.identifier_quote,
             catalog_levels: self.levels.len() as u8,
         }
+    }
+
+    // The catalog level names down to the table, which is the path "Open table" takes.
+    pub fn table_levels(&self) -> Vec<&'static str> {
+        let depth = self
+            .levels
+            .iter()
+            .position(|(_, kind)| *kind == ObjectKind::Table)
+            .map_or(0, |i| i + 1);
+        self.levels[..depth].iter().map(|(name, _)| *name).collect()
+    }
+
+    pub fn browse_statement(&self, path: &[String], limit: u32) -> String {
+        let object: Vec<String> = path.iter().map(|p| self.quote(p)).collect();
+        self.browse
+            .replace("{limit}", &limit.to_string())
+            .replace("{object}", &object.join("."))
+    }
+
+    // ClickHouse also reads backslash escapes inside a quoted name.
+    fn quote(&self, name: &str) -> String {
+        let q = self.identifier_quote;
+        let mut out = String::from(q);
+        for c in name.chars() {
+            if c == q || (c == '\\' && self.language == LanguageId::Sql(SqlDialect::Clickhouse)) {
+                out.push(c);
+            }
+            out.push(c);
+        }
+        out.push(q);
+        out
     }
 
     pub fn level_defs(&self) -> Vec<LevelDef> {
