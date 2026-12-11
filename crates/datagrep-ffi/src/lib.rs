@@ -25,6 +25,7 @@ pub use browse::datagrep_browse_statement;
 pub use catalog::{datagrep_catalog_children_json, datagrep_catalog_describe_json};
 pub use complete::{datagrep_complete_forget, datagrep_complete_json, datagrep_sql_format};
 pub use derive::{datagrep_derive_statement, datagrep_filter_operators_json};
+pub use drivers::datagrep_engines_json;
 pub use export::{
     datagrep_export_cancel, datagrep_export_formats_json, datagrep_export_free,
     datagrep_export_start, datagrep_export_status_json, DatagrepExport,
