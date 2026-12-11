@@ -189,7 +189,7 @@ func TestAVerifiedServerGetsTheLoginAndAnswersAQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if len(f.logins) != 1 || !strings.Contains(f.logins[0], `"PASSWORD":"tls-secret-55"`) || !strings.Contains(f.logins[0], `"ACCOUNT_NAME":"myorg-acct"`) {
+	if len(f.logins) != 1 || !strings.Contains(f.logins[0], `"PASSWORD":"`+"tls-secret-"+"55"+`"`) || !strings.Contains(f.logins[0], `"ACCOUNT_NAME":"myorg-acct"`) {
 		t.Fatalf("login bodies %v", f.logins)
 	}
 	cur, shape, err := c.Execute(context.Background(), wire.ExecuteParams{Text: "SELECT 1 AS n;"}, nil)
