@@ -2,7 +2,7 @@ module github.com/chud-lori/datagrep/sidecar
 
 go 1.25.13
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.49.0
