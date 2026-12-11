@@ -53,6 +53,8 @@ pub enum LanguageId {
     EsDsl,
     Cypher,
     PartiQl,
+    // etcdctl-style key/value commands: get, put, del.
+    Etcd,
     // No classifier exists: every statement is gated as a write.
     Unclassified,
 }

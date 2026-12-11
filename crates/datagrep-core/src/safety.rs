@@ -334,6 +334,20 @@ impl SafetyGate {
 
     // A read of another database is held to the write rung.
     fn leaves_database(&self, stmt: &str) -> bool {
+        match self.language {
+            // With no database named, a USE could point anywhere.
+            LanguageId::Cypher => {
+                let current = self.database.as_deref();
+                return !datagrep_lang::cypher::foreign_databases(stmt, current).is_empty();
+            }
+            // An etcd profile's database is its key prefix.
+            LanguageId::Etcd => {
+                return self.database.as_deref().is_some_and(|prefix| {
+                    !datagrep_lang::etcd::foreign_keys(stmt, prefix).is_empty()
+                });
+            }
+            _ => {}
+        }
         let (Some(current), LanguageId::Sql(dialect)) = (&self.database, self.language) else {
             return false;
         };
@@ -650,6 +664,62 @@ mod tests {
             "select * from memory.default.t",
             "select * from system.runtime.queries",
             "show tables",
+        ] {
+            assert!(gate.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
+    }
+
+    #[test]
+    fn a_neo4j_use_of_another_database_is_held_to_the_write_rung() {
+        let gate = |database: Option<&str>| {
+            SafetyGate::new(
+                ProfileId(1),
+                "staging",
+                LanguageId::Cypher,
+                database.map(Arc::from),
+                SafetyLevel::WarnWrites,
+            )
+        };
+        let app = gate(Some("app"));
+        for stmt in [
+            "USE other MATCH (n) RETURN n",
+            "USE system SHOW USERS",
+            "MATCH (n) CALL { USE other MATCH (m) RETURN m } RETURN n",
+            "USE graph.byName('other') MATCH (n) RETURN n",
+            "MATCH (n) DELETE n",
+        ] {
+            assert!(app.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in ["MATCH (n) RETURN n", "USE app MATCH (n) RETURN n"] {
+            assert!(app.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
+        let home = gate(None);
+        assert!(home.admit(&native("USE app MATCH (n) RETURN n")).is_err());
+        assert!(home.admit(&native("MATCH (n) RETURN n")).is_ok());
+    }
+
+    #[test]
+    fn an_etcd_read_outside_the_key_prefix_is_held_to_the_write_rung() {
+        let gate = SafetyGate::new(
+            ProfileId(1),
+            "staging",
+            LanguageId::Etcd,
+            Some(Arc::from("app/")),
+            SafetyLevel::WarnWrites,
+        );
+        for stmt in [
+            "get other/a",
+            "get \"\" --prefix",
+            "get app/a --from-key",
+            "get app/a zzz",
+            "put app/a 1",
+        ] {
+            assert!(gate.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in [
+            "get app/a",
+            "get app/ --prefix --keys-only",
+            "get app/a app0",
         ] {
             assert!(gate.admit(&native(stmt)).is_ok(), "{stmt}");
         }

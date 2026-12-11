@@ -214,6 +214,143 @@ jobs:
       - name: Rust sidecar crate against Trino
         run: cargo test -p datagrep-drv-sidecar --test trino -- --nocapture
 
+  neo4j-sidecar:
+    name: Neo4j sidecar (docker)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Go (version from sidecar/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # One server speaks plain Bolt; a second requires TLS with a test CA minted per run.
+      - name: Start Neo4j
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::${password}"
+          tls="${RUNNER_TEMP}/neo4j-tls"
+          mkdir -p "${tls}/bolt/trusted" "${tls}/bolt/revoked"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=datagrep test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=keyCertSign" \
+            -keyout "${tls}/ca.key" -out "${tls}/ca.pem"
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" \
+            -keyout "${tls}/bolt/private.key" -out "${tls}/server.csr"
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "${tls}/ext.cnf"
+          openssl x509 -req -days 1 -in "${tls}/server.csr" -CA "${tls}/ca.pem" -CAkey "${tls}/ca.key" \
+            -CAcreateserial -extfile "${tls}/ext.cnf" -out "${tls}/bolt/public.crt"
+          chmod -R a+rX "${tls}/bolt"
+          docker run -d --name neo4j -p 7687:7687 -e "NEO4J_AUTH=neo4j/${password}" neo4j:5
+          docker run -d --name neo4j-tls -p 7688:7687 -e "NEO4J_AUTH=neo4j/${password}" \
+            -e NEO4J_server_bolt_tls__level=REQUIRED \
+            -e NEO4J_dbms_ssl_policy_bolt_enabled=true \
+            -e NEO4J_dbms_ssl_policy_bolt_base__directory=/ssl/bolt \
+            -e NEO4J_dbms_ssl_policy_bolt_client__auth=NONE \
+            -v "${tls}/bolt:/ssl/bolt:ro" neo4j:5
+          for name in neo4j neo4j-tls; do
+            for _ in $(seq 120); do
+              if docker logs "${name}" 2>&1 | grep -q 'Started.'; then
+                break
+              fi
+              sleep 1
+            done
+          done
+          echo "DATAGREP_NEO4J=127.0.0.1:7687 neo4j ${password}" >> "${GITHUB_ENV}"
+          echo "DATAGREP_NEO4J_TLS=localhost:7688 neo4j ${password} ${tls}/ca.pem" >> "${GITHUB_ENV}"
+
+      - name: Build the sidecars
+        run: |
+          packaging/build-sidecars.sh linux/amd64
+          echo "DATAGREP_SIDECAR_DIR=${PWD}/dist/.sidecars/linux-amd64" >> "${GITHUB_ENV}"
+
+      - name: Go engine against Neo4j
+        run: go -C sidecar test -race -count=1 ./engines/neo4j/
+
+      - name: Rust sidecar crate against Neo4j
+        run: cargo test -p datagrep-drv-sidecar --test neo4j -- --nocapture
+
+  etcd-sidecar:
+    name: etcd sidecar (docker)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Go (version from sidecar/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # One server is plain and open; a second requires TLS, a client certificate and a password.
+      - name: Start etcd
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::${password}"
+          tls="${RUNNER_TEMP}/etcd-tls"
+          mkdir -p "${tls}"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=datagrep test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=keyCertSign" \
+            -keyout "${tls}/ca.key" -out "${tls}/ca.pem"
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" \
+            -keyout "${tls}/server.key" -out "${tls}/server.csr"
+          printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "${tls}/server.cnf"
+          openssl x509 -req -days 1 -in "${tls}/server.csr" -CA "${tls}/ca.pem" -CAkey "${tls}/ca.key" \
+            -CAcreateserial -extfile "${tls}/server.cnf" -out "${tls}/server.pem"
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=datagrep-client" \
+            -keyout "${tls}/client.key" -out "${tls}/client.csr"
+          printf 'extendedKeyUsage=clientAuth\n' > "${tls}/client.cnf"
+          openssl x509 -req -days 1 -in "${tls}/client.csr" -CA "${tls}/ca.pem" -CAkey "${tls}/ca.key" \
+            -CAcreateserial -extfile "${tls}/client.cnf" -out "${tls}/client.pem"
+          chmod 644 "${tls}"/*.key
+          image=quay.io/coreos/etcd:v3.6.6
+          docker run -d --name etcd -p 2379:2379 "${image}" etcd \
+            --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://127.0.0.1:2379
+          docker run -d --name etcd-tls -p 2380:2379 -v "${tls}:/tls:ro" "${image}" etcd \
+            --listen-client-urls https://0.0.0.0:2379 --advertise-client-urls https://localhost:2379 \
+            --cert-file /tls/server.pem --key-file /tls/server.key \
+            --trusted-ca-file /tls/ca.pem --client-cert-auth
+          ctl() {
+            docker exec etcd-tls etcdctl --endpoints https://localhost:2379 --cacert /tls/ca.pem \
+              --cert /tls/client.pem --key /tls/client.key "$@"
+          }
+          for _ in $(seq 60); do
+            if ctl endpoint health >/dev/null 2>&1 && docker exec etcd etcdctl endpoint health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          ctl user add "root:${password}" >/dev/null
+          ctl auth enable
+          echo "DATAGREP_ETCD=127.0.0.1:2379" >> "${GITHUB_ENV}"
+          echo "DATAGREP_ETCD_TLS=localhost:2380 root ${password} ${tls}/ca.pem ${tls}/client.pem ${tls}/client.key" >> "${GITHUB_ENV}"
+
+      - name: Build the sidecars
+        run: |
+          packaging/build-sidecars.sh linux/amd64
+          echo "DATAGREP_SIDECAR_DIR=${PWD}/dist/.sidecars/linux-amd64" >> "${GITHUB_ENV}"
+
+      - name: Go engine against etcd
+        run: go -C sidecar test -race -count=1 ./engines/etcd/
+
+      - name: Rust sidecar crate against etcd
+        run: cargo test -p datagrep-drv-sidecar --test etcd -- --nocapture
+
   macos-app:
     name: swift build (macos-14)
     # macos-14 ships Swift 5.10; Package.swift needs tools 6.1, which is on macos-15.

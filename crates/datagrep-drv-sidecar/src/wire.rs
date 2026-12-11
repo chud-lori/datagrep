@@ -10,7 +10,9 @@ use datagrep_api::catalog::{ObjectDetail, ObjectKind, ObjectNode};
 use datagrep_api::config::ConfigValue;
 use datagrep_api::driver::{Enforcement, ServerInfo};
 use datagrep_api::error::DbError;
-use datagrep_api::shape::{FieldDef, FieldFlags, LogicalType, ObjectPath, RowSchema, Shape};
+use datagrep_api::shape::{
+    FieldDef, FieldFlags, GraphSchema, LogicalType, ObjectPath, RowSchema, Shape, ValueKind,
+};
 use datagrep_api::value::{Document, Geometry, TzSpec, Value};
 
 pub const PROTOCOL_MIN: u32 = 1;
@@ -130,6 +132,10 @@ pub enum WireShape {
         #[serde(default)]
         message: Option<String>,
     },
+    // Each row is a `[key, value]` of self-describing cells.
+    Pairs,
+    // Each row is `["node" | "edge", element]`, the element a self-describing document.
+    Graph,
     Unknown,
 }
 
@@ -169,6 +175,10 @@ impl WireShape {
                 affected,
                 message: message.map(Arc::from),
             },
+            WireShape::Pairs => Shape::Pairs {
+                value_kind: ValueKind::Unknown,
+            },
+            WireShape::Graph => Shape::Graph(Arc::new(GraphSchema::default())),
             WireShape::Unknown => Shape::Unknown,
         }
     }
@@ -326,7 +336,7 @@ fn is_tagged(cell: &Json) -> bool {
 }
 
 // Nested values carry no declared type, so they are tagged unless they are plain JSON scalars.
-fn decode_nested(cell: Json) -> Result<Value, String> {
+pub(crate) fn decode_nested(cell: Json) -> Result<Value, String> {
     match cell {
         Json::Null => Ok(Value::Null),
         Json::Bool(b) => Ok(Value::Bool(b)),

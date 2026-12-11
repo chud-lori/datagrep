@@ -5,7 +5,7 @@ use datagrep_ffi::query::refuse_writes;
 fn tls_key(driver_id: &str) -> Option<(&'static str, ConfigValue)> {
     match driver_id {
         "postgres" => Some(("tls", ConfigValue::Str("disable".to_string()))),
-        "redis" | "mongodb" | "elasticsearch" | "clickhouse" | "trino" => {
+        "redis" | "mongodb" | "elasticsearch" | "clickhouse" | "trino" | "neo4j" | "etcd" => {
             Some(("tls", ConfigValue::Bool(false)))
         }
         _ => None,
@@ -56,6 +56,11 @@ fn an_explicit_tls_request_is_never_silently_downgraded() {
         ("elasticsearch", "https://es.example.com:9243"),
         ("clickhouse", "clickhouse://u:p@h/db?secure=true"),
         ("trino", "trino://u:p@h/memory/default?secure=true"),
+        ("neo4j", "neo4j+s://u:p@h/movies"),
+        ("neo4j", "bolt+s://u:p@h"),
+        ("neo4j", "neo4j://u:p@h/movies?tls=true"),
+        ("neo4j", "neo4j+ssc://u:p@h/movies"),
+        ("etcd", "etcd://u:p@h/app?tls=true"),
     ];
 
     for (id, url) in cases {
@@ -124,6 +129,10 @@ fn the_client_side_guard_refuses_a_write_for_every_classifiable_engine() {
         ("redis", "FLUSHALL"),
         ("redis", "DEL k"),
         ("mongodb", "db.users.deleteMany({})"),
+        ("neo4j", "MATCH (n) DETACH DELETE n"),
+        ("neo4j", "MATCH (n) CALL { WITH n DELETE n } RETURN 1"),
+        ("etcd", "put k v"),
+        ("etcd", "del k --prefix"),
     ];
     for (id, sql) in writes {
         let refused = refuse_writes("prod", id, sql);
@@ -142,6 +151,8 @@ fn the_client_side_guard_refuses_a_write_for_every_classifiable_engine() {
         ("sqlite", "SELECT * FROM t"),
         ("redis", "GET k"),
         ("mongodb", "db.users.find({})"),
+        ("neo4j", "MATCH (n) RETURN n LIMIT 1"),
+        ("etcd", "get k --prefix"),
     ] {
         assert!(
             refuse_writes("prod", id, sql).is_ok(),

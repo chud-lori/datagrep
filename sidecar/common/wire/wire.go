@@ -19,6 +19,7 @@ const (
 	CapExplain          = 1 << 2
 	CapServerCancel     = 1 << 4
 	CapSchemaDeclared   = 1 << 7
+	CapKeyEnumeration   = 1 << 8
 	CapReadOnlySession  = 1 << 9
 	CapPositionalParams = 1 << 13
 )
@@ -28,6 +29,8 @@ var (
 	LanguageUnclassified = json.RawMessage(`"Unclassified"`)
 	LanguageClickhouse   = json.RawMessage(`{"Sql":"Clickhouse"}`)
 	LanguageTrino        = json.RawMessage(`{"Sql":"Trino"}`)
+	LanguageCypher       = json.RawMessage(`"Cypher"`)
+	LanguageEtcd         = json.RawMessage(`"Etcd"`)
 )
 
 // Request has no ID only for "cancel", which is never answered.
@@ -169,4 +172,5 @@ const (
 	KindTable    = "Table"
 	KindView     = "View"
 	KindColumn   = "Column"
+	KindOther    = "Other"
 )

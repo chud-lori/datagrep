@@ -18,5 +18,5 @@ pub use connection::SidecarConnection;
 pub use cursor::SidecarCursor;
 pub use driver::{parse_url, SidecarDriver};
 pub use manifest::{
-    manifest, manifest_for_url, EngineManifest, CLICKHOUSE, ENGINES, ORACLE, TRINO,
+    manifest, manifest_for_url, EngineManifest, CLICKHOUSE, ENGINES, ETCD, NEO4J, ORACLE, TRINO,
 };
