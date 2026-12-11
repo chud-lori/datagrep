@@ -9,7 +9,7 @@ use datagrep_core::session::ConnLease;
 use datagrep_core::{CoreApi, ProfileId, QueryId};
 use datagrep_profiles::Store;
 use datagrep_secrets::{SecretRef, SecretResolver};
-use datagrep_tunnel::{LocalForward, PublicKey, TofuStore};
+use datagrep_tunnel::{PublicKey, TofuStore};
 
 use crate::ffi_util::{guard, guard_quiet};
 use crate::runtime::runtime;
@@ -24,7 +24,7 @@ pub(crate) struct CoreInner {
     pub(crate) known_hosts: PathBuf,
     pub(crate) system_known_hosts: Option<PathBuf>,
     pending_host_keys: Mutex<HashMap<(String, u16), PublicKey>>,
-    forwards: Mutex<HashMap<ProfileId, LocalForward>>,
+    forwards: Mutex<HashMap<ProfileId, crate::ssh::Route>>,
     registered: Mutex<HashMap<String, ProfileId>>,
     enforcement: Mutex<HashMap<String, Enforcement>>,
     server: Mutex<HashMap<String, (String, String)>>,
@@ -320,7 +320,7 @@ impl CoreInner {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn lock_forwards(&self) -> std::sync::MutexGuard<'_, HashMap<ProfileId, LocalForward>> {
+    fn lock_forwards(&self) -> std::sync::MutexGuard<'_, HashMap<ProfileId, crate::ssh::Route>> {
         self.forwards
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

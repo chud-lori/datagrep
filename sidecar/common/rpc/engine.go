@@ -32,6 +32,18 @@ type Conn interface {
 	Close() error
 }
 
+// A Conn may implement Transactor: one transaction at a time, Execute runs inside it, Close rolls it back.
+type Transactor interface {
+	Begin(ctx context.Context, p wire.BeginParams) error
+	Commit(ctx context.Context) error
+	Rollback(ctx context.Context) error
+}
+
+// Only an Engine that sends every connection through ConnectParams.Dial implements Tunneller; others refuse a tunnel.
+type Tunneller interface {
+	Tunnels()
+}
+
 // Fetch returns at most hint.MaxRows rows; done means no further rows exist.
 type Cursor interface {
 	Fetch(ctx context.Context, hint wire.FetchParams) (rows [][]any, done bool, err error)

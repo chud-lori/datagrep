@@ -5,12 +5,14 @@ use std::time::{Duration, Instant};
 
 use datagrep_api::caps::{Caps, LanguageId, ParamStyle};
 use datagrep_api::config::{ConfigValue, ConnectionConfig, ResolvedConfig};
-use datagrep_api::driver::{CancelOutcome, ConnectCtx, Connection, Driver, FetchHint};
+use datagrep_api::driver::{
+    CancelOutcome, ConnectCtx, Connection, Driver, FetchHint, IsolationLevel, TxOpts,
+};
 use datagrep_api::request::{ExecOpts, Op, Request};
 use datagrep_api::shape::{ObjectPath, Shape};
 use datagrep_api::value::{TzSpec, Value};
 use datagrep_api::{DbError, Enforcement, ListOpts, ObjectKind, Payload};
-use datagrep_drv_sidecar::{EngineManifest, SidecarDriver};
+use datagrep_drv_sidecar::{Dial, Duplex, EngineManifest, SidecarDriver, TunnelRoute};
 
 static FAKE: EngineManifest = EngineManifest {
     id: "fake",
@@ -19,6 +21,24 @@ static FAKE: EngineManifest = EngineManifest {
     url_schemes: &["fake"],
     language: LanguageId::Unclassified,
     flags: Caps::SERVER_CANCEL,
+    param_style: ParamStyle::None,
+    identifier_quote: '"',
+    default_port: 1,
+    tls_port: None,
+    path_key: "database",
+    path_label: "Database",
+    levels: &[("schema", ObjectKind::Schema), ("table", ObjectKind::Table)],
+    env: &[],
+    browse: "",
+};
+
+static FAKE_TX: EngineManifest = EngineManifest {
+    id: "fake",
+    display_name: "Fake",
+    program: "unused",
+    url_schemes: &["fake"],
+    language: LanguageId::Unclassified,
+    flags: Caps::SERVER_CANCEL.union(Caps::TRANSACTIONS),
     param_style: ParamStyle::None,
     identifier_quote: '"',
     default_port: 1,
@@ -556,4 +576,159 @@ async fn catalog_and_read_only_go_over_the_protocol() {
         .unwrap();
     assert_eq!(detail.node.path.to_string(), "HR.EMP");
     assert_eq!(detail.schema.unwrap().fields[0].name.as_ref(), "ID");
+}
+
+async fn txlog(conn: &dyn Connection) -> String {
+    let cursor = conn.execute(Request::native("txlog")).await.unwrap();
+    match cursor.shape() {
+        Shape::Ack { message, .. } => message.as_deref().unwrap_or("").to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn begin_on_an_engine_without_transactions_is_unsupported() {
+    // The fake would answer a begin; the parent never sends one.
+    let conn = connect(&driver("ok")).await;
+    assert!(matches!(
+        conn.begin(TxOpts::default()).await,
+        Err(DbError::Unsupported { .. })
+    ));
+    assert_eq!(txlog(&*conn).await, "");
+}
+
+#[tokio::test]
+async fn a_read_only_connection_only_begins_read_only() {
+    let d = SidecarDriver::with_program(
+        &FAKE_TX,
+        env!("CARGO_BIN_EXE_datagrep-sidecar-fake"),
+        vec!["tx".into()],
+    );
+    let conn = connect(&d).await;
+    let tx = conn
+        .begin(TxOpts {
+            isolation: Some(IsolationLevel::Serializable),
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    conn.set_read_only(true).await.unwrap();
+    let tx = conn.begin(TxOpts::default()).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        txlog(&*conn).await,
+        "begin read_only=false isolation=\"serializable\"; commit; begin read_only=true isolation=null; rollback"
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_transaction_is_rolled_back() {
+    let d = SidecarDriver::with_program(
+        &FAKE_TX,
+        env!("CARGO_BIN_EXE_datagrep-sidecar-fake"),
+        vec!["tx".into()],
+    );
+    let conn = connect(&d).await;
+    drop(conn.begin(TxOpts::default()).await.unwrap());
+    within(Duration::from_secs(5), async {
+        while !txlog(&*conn).await.ends_with("rollback") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_crash_mid_transaction_is_an_error_never_a_commit() {
+    let d = SidecarDriver::with_program(
+        &FAKE_TX,
+        env!("CARGO_BIN_EXE_datagrep-sidecar-fake"),
+        vec!["tx".into()],
+    );
+    let conn = connect(&d).await;
+    let tx = conn.begin(TxOpts::default()).await.unwrap();
+    assert!(tx.execute(Request::native("abort")).await.is_err());
+    let why = assert_protocol(
+        within(Duration::from_secs(5), tx.commit())
+            .await
+            .unwrap_err(),
+    );
+    assert!(why.contains("not confirmed as committed"), "{why}");
+}
+
+fn echo_dial() -> Dial {
+    Arc::new(|| {
+        Box::pin(async {
+            let (ours, mut theirs) = tokio::io::duplex(64);
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 4];
+                if theirs.read_exact(&mut buf).await.is_ok() {
+                    let _ = theirs.write_all(&buf).await;
+                }
+            });
+            Ok(Box::new(ours) as Box<dyn Duplex>)
+        })
+    })
+}
+
+fn tunnelled(route: &TunnelRoute) -> ResolvedConfig {
+    let mut cfg = config(PASSWORD);
+    route.apply(&mut cfg.config);
+    cfg
+}
+
+#[tokio::test]
+async fn a_tunnelled_connect_reaches_the_server_through_a_passed_socket() {
+    let route = TunnelRoute::open(echo_dial());
+    let conn = within(
+        Duration::from_secs(10),
+        driver("ok").connect(&tunnelled(&route), ConnectCtx::default()),
+    )
+    .await
+    .expect("connect");
+    assert_eq!(detail(&*conn, "tunnel"), "ping");
+}
+
+#[tokio::test]
+async fn a_tunnel_that_is_not_open_fails_the_connect() {
+    let d = driver("ok");
+    let route = TunnelRoute::open(echo_dial());
+    let cfg = tunnelled(&route);
+    drop(route);
+    let mut forged = config(PASSWORD);
+    forged.config.values.insert(
+        datagrep_drv_sidecar::TUNNEL_KEY.into(),
+        ConfigValue::Str("0123456789abcdef".into()),
+    );
+    for cfg in [cfg, forged] {
+        match within(
+            Duration::from_secs(10),
+            d.connect(&cfg, ConnectCtx::default()),
+        )
+        .await
+        {
+            Err(DbError::Connect(why)) => assert!(why.contains("SSH tunnel"), "{why}"),
+            Err(other) => panic!("{other:?}"),
+            Ok(_) => panic!("connected without its tunnel"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_tunnel_dial_fails_the_connect() {
+    let route = TunnelRoute::open(Arc::new(|| {
+        Box::pin(async { Err(std::io::Error::other("channel open refused by sshd")) })
+    }));
+    match within(
+        Duration::from_secs(10),
+        driver("ok").connect(&tunnelled(&route), ConnectCtx::default()),
+    )
+    .await
+    {
+        Err(DbError::Connect(why)) => assert!(why.contains("refused by sshd"), "{why}"),
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("connected though the tunnel could not dial"),
+    }
 }

@@ -2,7 +2,9 @@
 package wire
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 
 	"github.com/chud-lori/datagrep/sidecar/common/secret"
 )
@@ -64,6 +66,9 @@ type ConnectParams struct {
 	Secrets          map[string]secret.Secret `json:"secrets"`
 	ConnectTimeoutMs *uint64                  `json:"connect_timeout_ms"`
 	ApplicationName  *string                  `json:"application_name"`
+	// Tunnel means every connection to the server must go through Dial, never a direct dial.
+	Tunnel bool                                                     `json:"tunnel"`
+	Dial   func(ctx context.Context, addr string) (net.Conn, error) `json:"-"`
 }
 
 type Server struct {
@@ -121,6 +126,13 @@ type Batch struct {
 type CursorParams struct {
 	Conn   uint64 `json:"conn"`
 	Cursor uint64 `json:"cursor"`
+}
+
+// Isolation is empty for the server's default, else read_uncommitted, read_committed, repeatable_read or serializable.
+type BeginParams struct {
+	Conn      uint64  `json:"conn"`
+	ReadOnly  bool    `json:"read_only"`
+	Isolation *string `json:"isolation"`
 }
 
 type ReadOnlyParams struct {

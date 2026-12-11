@@ -33,6 +33,8 @@ const minBlockRows = 8192
 
 type engine struct{}
 
+func (engine) Tunnels() {}
+
 // rootCAs nil verifies against the system trust store; tests swap in their own CA.
 var rootCAs *x509.CertPool
 
@@ -82,6 +84,12 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 	if deadline, ok := ctx.Deadline(); ok {
 		opts.DialTimeout = time.Until(deadline)
 	}
+	if p.Tunnel {
+		if p.Dial == nil {
+			return nil, wire.Server{}, wire.Errorf(wire.KindConnect, "SSH tunnel unavailable")
+		}
+		opts.DialContext = tunnelDial(p.Dial, opts.TLS)
+	}
 	if p.ApplicationName != nil {
 		opts.ClientInfo.Products = append(opts.ClientInfo.Products, struct {
 			Name    string
@@ -110,6 +118,22 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 		}
 	}
 	return &chConn{conn: conn, lockedSettings: readonly == 1}, server, nil
+}
+
+// clickhouse-go skips its own TLS when DialContext is set, so the handshake happens here.
+func tunnelDial(dial func(context.Context, string) (net.Conn, error), cfg *tls.Config) func(context.Context, string) (net.Conn, error) {
+	return func(ctx context.Context, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, addr)
+		if err != nil || cfg == nil {
+			return conn, err
+		}
+		tc := tls.Client(conn, cfg)
+		if err := tc.HandshakeContext(ctx); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return tc, nil
+	}
 }
 
 func connectError(err error) error {

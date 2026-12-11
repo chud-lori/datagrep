@@ -11,6 +11,8 @@ pub mod frame;
 mod install;
 pub mod manifest;
 mod process;
+mod transaction;
+mod tunnel;
 pub mod wire;
 
 pub use canceller::SidecarCanceller;
@@ -22,3 +24,5 @@ pub use install::{install, installable};
 pub use manifest::{
     manifest, manifest_for_url, EngineManifest, CASSANDRA, CLICKHOUSE, ENGINES, ORACLE, TRINO,
 };
+pub use transaction::SidecarTransaction;
+pub use tunnel::{Dial, DialFuture, Duplex, TunnelRoute, TUNNEL_KEY};

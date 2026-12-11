@@ -36,6 +36,7 @@ libc = "0.2"
 
 [dev-dependencies]
 datagrep-core = { path = "../datagrep-core" }
+datagrep-tunnel = { path = "../datagrep-tunnel" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
 [lints.clippy]

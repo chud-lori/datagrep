@@ -86,7 +86,8 @@ pub static TRINO: EngineManifest = EngineManifest {
     program: "datagrep-sidecar-trino",
     url_schemes: &["trino"],
     language: LanguageId::Sql(SqlDialect::Trino),
-    flags: Caps::SERVER_CANCEL
+    flags: Caps::TRANSACTIONS
+        .union(Caps::SERVER_CANCEL)
         .union(Caps::SCHEMA_DECLARED)
         .union(Caps::READ_ONLY_SESSION)
         .union(Caps::POSITIONAL_PARAMS),
