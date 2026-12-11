@@ -56,6 +56,13 @@ linux/arm64. It writes each `.mod` and `.zip` from proxy.golang.org into
 as a `file://` GOPROXY, and `go.sum` still verifies them. Without `sidecar/`
 the file is `[]`.
 
+The Flatpak never downloads an engine (`datagrep engines install` refuses
+inside the sandbox). An engine that is not bundled ships as an extension
+`io.github.chud_lori.datagrep.Engine.<id>`, which the app's `add-extensions`
+mounts at `/app/lib/datagrep/engines/<id>/`; the app looks there for
+`datagrep-sidecar-<id>`. Each extension needs its own manifest with
+`build-extension: true`, published next to the app.
+
 ```sh
 packaging/flatpak/generate-go-sources.sh
 ```
