@@ -391,7 +391,7 @@ fn percent_decode(s: &str) -> Result<String, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{CLICKHOUSE, ORACLE, TRINO};
+    use crate::manifest::{CASSANDRA, CLICKHOUSE, ORACLE, TRINO};
 
     #[test]
     fn oracle_urls_fill_the_schema_fields() {
@@ -477,6 +477,15 @@ mod tests {
             TRINO.browse_statement(&["tpch".into(), "ti\"ny".into(), "nation".into()], 500),
             "-- @limit 500\nSELECT * FROM \"tpch\".\"ti\"\"ny\".\"nation\";"
         );
+    }
+
+    #[test]
+    fn a_cassandra_url_names_the_keyspace_and_keeps_tls_on_the_native_port() {
+        let cfg = parse_url(&CASSANDRA, "cassandra://app:pw@h/shop?tls=true").unwrap();
+        assert_eq!(cfg.values["database"], ConfigValue::Str("shop".into()));
+        assert_eq!(cfg.values["port"], ConfigValue::Num(9042.0));
+        assert_eq!(cfg.values["tls"], ConfigValue::Bool(true));
+        assert!(parse_url(&CASSANDRA, "cassandra://h/shop?tls=maybe").is_err());
     }
 
     #[test]

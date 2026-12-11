@@ -284,6 +284,10 @@ mod tests {
             driver_for_url("clickhouse://default@h:9000/default").map(|(i, _)| i),
             Some("clickhouse")
         );
+        assert_eq!(
+            driver_for_url("cassandra://app@h:9042/shop").map(|(i, _)| i),
+            Some("cassandra")
+        );
         for url in [
             "elasticsearch://localhost:9200",
             "http://localhost:9200",
@@ -390,6 +394,7 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "cassandra",
                 "clickhouse",
                 "elasticsearch",
                 "mongodb",

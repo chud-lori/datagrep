@@ -90,7 +90,39 @@ fn mongo_aggregate_command_with_merge_is_not_a_read() {
 }
 
 #[test]
+fn cql_writes_and_unproven_selects_are_not_reads() {
+    for text in [
+        "INSERT INTO t (k) VALUES (1)",
+        "INSERT INTO t (k) VALUES (1) USING TIMESTAMP 1",
+        "UPDATE t SET v = 1 WHERE k = 1 IF v = 0",
+        "DELETE FROM t WHERE k = 1",
+        "BEGIN BATCH INSERT INTO t (k) VALUES (1); APPLY BATCH",
+        "SELECT * FROM t;\nBEGIN BATCH DELETE FROM t WHERE k = 1; APPLY BATCH;",
+        "TRUNCATE t",
+        "CREATE MATERIALIZED VIEW v AS SELECT * FROM t WHERE k IS NOT NULL PRIMARY KEY (k)",
+        "CREATE FUNCTION f (x int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return x;'",
+        "CREATE AGGREGATE a (int) SFUNC f STYPE int",
+        "GRANT MODIFY ON KEYSPACE ks TO r",
+        "USE ks",
+        "SELECT my_udf(v) FROM t",
+        "SELECT * FROM t USING TIMESTAMP 1",
+        "SELECT * FROM t /* /* */ ; DELETE FROM t WHERE k = 1 -- */",
+    ] {
+        assert_gated(LanguageId::Cql, text);
+    }
+}
+
+#[test]
 fn legitimate_reads_still_pass_without_a_prompt() {
+    assert_read(LanguageId::Cql, "SELECT * FROM t WHERE k = 'a;b' -- note");
+    assert_read(
+        LanguageId::Cql,
+        "-- @limit 5\nSELECT * FROM t;\nSELECT count(*) FROM u;",
+    );
+    assert_read(
+        LanguageId::Cql,
+        "SELECT token(k), writetime(v) FROM t ALLOW FILTERING",
+    );
     assert_read(MYSQL, "SELECT id FROM users -- trailing comment");
     assert_read(MYSQL, "SELECT id FROM users --\tsame with a tab");
     assert_read(MYSQL, "SELECT 2 --1");

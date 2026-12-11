@@ -214,6 +214,93 @@ jobs:
       - name: Rust sidecar crate against Trino
         run: cargo test -p datagrep-drv-sidecar --test trino -- --nocapture
 
+  cassandra-sidecar:
+    name: Cassandra sidecar (docker)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Go (version from sidecar/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # Password auth, role permissions and client TLS (optional, on the native port) are switched on in the
+      # image's own config; the password and the TLS test CA are minted per run, so neither is committed.
+      - name: Start Cassandra
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::${password}"
+          conf="${RUNNER_TEMP}/cassandra"
+          mkdir -p "${conf}/certs"
+          cd "${conf}/certs"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=datagrep test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=keyCertSign" \
+            -keyout ca.key -out ca.pem
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout server.key -out server.csr
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > ext.cnf
+          openssl x509 -req -days 1 -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+            -extfile ext.cnf -out server.crt
+          openssl pkcs8 -topk8 -nocrypt -in server.key -out server.p8
+          cat server.p8 server.crt > server.pem
+          chmod 644 server.pem
+          docker run --rm cassandra:5.0 cat /etc/cassandra/cassandra.yaml > "${conf}/cassandra.yaml.orig"
+          awk '
+            /^authenticator: AllowAllAuthenticator/ { print "authenticator: PasswordAuthenticator"; next }
+            /^authorizer: AllowAllAuthorizer/ { print "authorizer: CassandraAuthorizer"; next }
+            /^client_encryption_options:/ { block = 1 }
+            /^[a-z]/ && !/^client_encryption_options:/ { block = 0 }
+            block && /^  enabled: false/ { print "  enabled: true"; print "  optional: true"; next }
+            block && /^  keystore: / {
+              print "  keystore: /certs/server.pem"
+              print "  ssl_context_factory:"
+              print "    class_name: org.apache.cassandra.security.PEMBasedSslContextFactory"
+              next
+            }
+            { print }' "${conf}/cassandra.yaml.orig" > "${conf}/cassandra.yaml"
+          grep -q '^authenticator: PasswordAuthenticator' "${conf}/cassandra.yaml"
+          grep -q 'PEMBasedSslContextFactory' "${conf}/cassandra.yaml"
+          docker run -d --name cassandra -p 9042:9042 \
+            -e MAX_HEAP_SIZE=768M -e HEAP_NEWSIZE=128M \
+            -e JVM_EXTRA_OPTS="-Dcassandra.skip_wait_for_gossip_to_settle=0" \
+            -v "${conf}/certs:/certs:ro" -v "${conf}/cassandra.yaml:/etc/cassandra/cassandra.yaml" \
+            cassandra:5.0
+          # The native port opens before the default superuser exists, so readiness is a real login.
+          for _ in $(seq 90); do
+            if docker exec cassandra cqlsh -u cassandra -p cassandra -e 'SELECT key FROM system.local' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          docker exec cassandra cqlsh -u cassandra -p cassandra \
+            -e "CREATE ROLE datagrep WITH PASSWORD = '${password}' AND LOGIN = true AND SUPERUSER = true"
+          # Every statement the server receives is traced, so a test can show a refused one never arrived;
+          # one node cannot serve the trace keyspace's default replication factor of 2.
+          docker exec cassandra cqlsh -u cassandra -p cassandra -e "ALTER KEYSPACE system_traces WITH \
+            replication = {'class': 'SimpleStrategy', 'replication_factor': 1}"
+          docker exec cassandra nodetool settraceprobability 1
+          echo "DATAGREP_CASSANDRA=localhost:9042 datagrep ${password}" >> "${GITHUB_ENV}"
+          echo "DATAGREP_CASSANDRA_TLS=localhost:9042 datagrep ${password} ${conf}/certs/ca.pem" >> "${GITHUB_ENV}"
+
+      - name: Build the sidecars
+        run: |
+          packaging/build-sidecars.sh linux/amd64
+          echo "DATAGREP_SIDECAR_DIR=${PWD}/dist/.sidecars/linux-amd64" >> "${GITHUB_ENV}"
+
+      - name: Go engine against Cassandra
+        run: go -C sidecar test -race -count=1 ./engines/cassandra/
+
+      - name: Rust sidecar crate against Cassandra
+        run: cargo test -p datagrep-drv-sidecar --test cassandra -- --nocapture
+
   macos-app:
     name: swift build (macos-14)
     # macos-14 ships Swift 5.10; Package.swift needs tools 6.1, which is on macos-15.

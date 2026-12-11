@@ -334,14 +334,21 @@ impl SafetyGate {
 
     // A read of another database is held to the write rung.
     fn leaves_database(&self, stmt: &str) -> bool {
-        let (Some(current), LanguageId::Sql(dialect)) = (&self.database, self.language) else {
+        let Some(current) = &self.database else {
             return false;
         };
-        if dialect == SqlDialect::Trino {
-            let schema = self.schema.as_deref();
-            return !references::foreign_namespaces(stmt, current, schema).is_empty();
+        match self.language {
+            LanguageId::Sql(SqlDialect::Trino) => {
+                let schema = self.schema.as_deref();
+                !references::foreign_namespaces(stmt, current, schema).is_empty()
+            }
+            LanguageId::Sql(dialect) => {
+                !references::foreign_databases(stmt, dialect, current).is_empty()
+            }
+            // A Cassandra profile's database is its keyspace.
+            LanguageId::Cql => !datagrep_lang::cql::foreign_keyspaces(stmt, current).is_empty(),
+            _ => false,
         }
-        !references::foreign_databases(stmt, dialect, current).is_empty()
     }
 
     fn op_is_read(&self, op: &Op) -> bool {
@@ -597,6 +604,34 @@ mod tests {
         assert!(gate.admit(&native("select * from Staging.events")).is_err());
         assert!(gate.admit(&native("select * from staging.events")).is_ok());
         assert!(gate.admit(&native("select * from system.parts")).is_ok());
+    }
+
+    #[test]
+    fn a_cassandra_read_of_another_keyspace_is_held_to_the_write_rung() {
+        let gate = SafetyGate::new(
+            ProfileId(1),
+            "staging",
+            LanguageId::Cql,
+            Some(Arc::from("staging")),
+            SafetyLevel::WarnWrites,
+        );
+        for stmt in [
+            "select * from prod.events",
+            "select * from \"Staging\".events",
+            "describe keyspace prod",
+            "select * from system_auth.roles",
+            "use prod",
+            "insert into events (k) values (1)",
+        ] {
+            assert!(gate.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in [
+            "select * from events",
+            "select * from Staging.events",
+            "select * from system_schema.tables",
+        ] {
+            assert!(gate.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
     }
 
     #[test]

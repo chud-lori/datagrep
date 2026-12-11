@@ -37,3 +37,13 @@ type Cursor interface {
 	Fetch(ctx context.Context, hint wire.FetchParams) (rows [][]any, done bool, err error)
 	Close() error
 }
+
+// A Resumable cursor says where the next unread row is, as ExecuteParams.Resume takes it.
+type Resumable interface {
+	Resume() []byte
+}
+
+// A ResumingConn honours ExecuteParams.Resume; the harness refuses a resume for any other Conn.
+type ResumingConn interface {
+	ResumesCursors()
+}

@@ -47,6 +47,8 @@ func (testConn) Execute(ctx context.Context, p wire.ExecuteParams, _ []any) (Cur
 	case "sleep":
 		<-ctx.Done()
 		return nil, wire.Shape{}, ctx.Err()
+	case "resumable":
+		return &resumableCursor{testCursor{left: 3}}, wire.Table([]wire.Field{{Name: "n", Logical: wire.I64}}), nil
 	}
 	return &testCursor{left: 3, block: p.Text == "block"}, wire.Table([]wire.Field{{Name: "n", Logical: wire.I64}}), nil
 }
@@ -70,6 +72,10 @@ func (c *testCursor) Fetch(ctx context.Context, hint wire.FetchParams) ([][]any,
 }
 
 func (c *testCursor) Close() error { return nil }
+
+type resumableCursor struct{ testCursor }
+
+func (c *resumableCursor) Resume() []byte { return []byte{byte(c.left)} }
 
 type peer struct {
 	t   *testing.T
@@ -231,5 +237,35 @@ func TestAnOversizedRequestStopsTheServer(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("server kept reading past an oversized header")
+	}
+}
+
+func TestAResumeTokenRidesWithEveryBatchButTheLast(t *testing.T) {
+	p := start(t)
+	p.open()
+	var ex wire.ExecuteReply
+	_ = json.Unmarshal(p.call("execute", map[string]any{"conn": 1, "text": "resumable"})["ok"], &ex)
+	var got []string
+	for {
+		r := p.call("fetch", map[string]any{"conn": 1, "cursor": ex.Cursor, "max_rows": 2})
+		var f wire.FetchReply
+		_ = json.Unmarshal(r["ok"], &f)
+		if f.Batch == nil {
+			break
+		}
+		got = append(got, jsonOf(f.Resume))
+	}
+	// After the first batch one row is left; the second batch ends the stream, so it carries none.
+	if strings.Join(got, " ") != `"AQ==" null` {
+		t.Fatalf("resume tokens %v", got)
+	}
+}
+
+func TestAResumeIsRefusedByAnEngineThatCannotHonourIt(t *testing.T) {
+	p := start(t)
+	p.open()
+	r := p.call("execute", map[string]any{"conn": 1, "text": "rows", "resume": "AQ=="})
+	if !strings.Contains(string(r["err"]), `"unsupported"`) {
+		t.Fatalf("a resume was ignored rather than refused: %s %s", r["ok"], r["err"])
 	}
 }

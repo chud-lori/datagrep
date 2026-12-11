@@ -53,6 +53,7 @@ pub enum LanguageId {
     EsDsl,
     Cypher,
     PartiQl,
+    Cql,
     // No classifier exists: every statement is gated as a write.
     Unclassified,
 }

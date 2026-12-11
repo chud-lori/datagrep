@@ -17,6 +17,7 @@ pub struct SidecarCursor {
     shape: Shape,
     types: Vec<LogicalType>,
     stats: CursorStats,
+    resume: Option<ResumeToken>,
     done: bool,
     closed: bool,
 }
@@ -33,6 +34,7 @@ impl SidecarCursor {
             shape,
             types,
             stats: CursorStats::default(),
+            resume: None,
             // Cursor 0 is an ack the sidecar never registered.
             done: id == 0,
             closed: false,
@@ -67,6 +69,7 @@ impl Cursor for SidecarCursor {
             .await?;
         let reply: FetchReply = serde_json::from_value(reply)
             .map_err(|e| DbError::Protocol(format!("bad fetch reply: {e}")))?;
+        self.resume = reply.resume_token().map_err(DbError::Protocol)?;
         let Some(batch) = reply.batch else {
             self.done = true;
             return Ok(None);
@@ -108,7 +111,7 @@ impl Cursor for SidecarCursor {
     }
 
     fn resume_token(&self) -> Option<ResumeToken> {
-        None
+        self.resume.clone()
     }
 
     fn stats(&self) -> CursorStats {

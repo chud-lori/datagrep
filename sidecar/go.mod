@@ -6,10 +6,12 @@ toolchain go1.27.5
 
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
+	github.com/apache/cassandra-gocql-driver/v2 v2.2.0
 	github.com/google/uuid v1.6.0
 	github.com/shopspring/decimal v1.6.0
 	github.com/sijms/go-ora/v2 v2.9.0
 	github.com/trinodb/trino-go-client v1.6.0
+	gopkg.in/inf.v0 v0.9.1
 )
 
 require (

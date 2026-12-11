@@ -5,7 +5,7 @@ use datagrep_ffi::query::refuse_writes;
 fn tls_key(driver_id: &str) -> Option<(&'static str, ConfigValue)> {
     match driver_id {
         "postgres" => Some(("tls", ConfigValue::Str("disable".to_string()))),
-        "redis" | "mongodb" | "elasticsearch" | "clickhouse" | "trino" => {
+        "redis" | "mongodb" | "elasticsearch" | "clickhouse" | "trino" | "cassandra" => {
             Some(("tls", ConfigValue::Bool(false)))
         }
         _ => None,
@@ -56,6 +56,7 @@ fn an_explicit_tls_request_is_never_silently_downgraded() {
         ("elasticsearch", "https://es.example.com:9243"),
         ("clickhouse", "clickhouse://u:p@h/db?secure=true"),
         ("trino", "trino://u:p@h/memory/default?secure=true"),
+        ("cassandra", "cassandra://u:p@h/ks?tls=true"),
     ];
 
     for (id, url) in cases {

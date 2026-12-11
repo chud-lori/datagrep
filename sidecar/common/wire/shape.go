@@ -17,6 +17,7 @@ const (
 	JSON      = "Json"
 	Array     = "Array"
 	Document  = "Document"
+	Vector    = "Vector"
 	Unknown   = "Unknown"
 )
 
