@@ -136,6 +136,84 @@ jobs:
       - name: Rust sidecar crate against ClickHouse
         run: cargo test -p datagrep-drv-sidecar --test clickhouse --test clickhouse_crash -- --nocapture
 
+  trino-sidecar:
+    name: Trino sidecar (docker)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Go (version from sidecar/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # Plain HTTP on 8080 runs unauthenticated; HTTPS on 8443 takes a password and a test CA minted per run.
+      - name: Start Trino
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::${password}"
+          tls="${RUNNER_TEMP}/trino-tls"
+          mkdir -p "${tls}"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=datagrep test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=keyCertSign" \
+            -keyout "${tls}/ca.key" -out "${tls}/ca.pem"
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" \
+            -keyout "${tls}/server.key" -out "${tls}/server.csr"
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "${tls}/ext.cnf"
+          openssl x509 -req -days 1 -in "${tls}/server.csr" -CA "${tls}/ca.pem" -CAkey "${tls}/ca.key" \
+            -CAcreateserial -extfile "${tls}/ext.cnf" -out "${tls}/server.crt"
+          cat "${tls}/server.key" "${tls}/server.crt" > "${tls}/server.pem"
+          chmod 644 "${tls}/server.pem"
+          # The file authenticator reads PBKDF2 hashes as iterations:salt:hash over HMAC-SHA1.
+          python3 -I -c 'import hashlib, os, sys
+          salt = os.urandom(16)
+          key = hashlib.pbkdf2_hmac("sha1", sys.argv[1].encode(), salt, 5000, dklen=64)
+          print(f"datagrep:5000:{salt.hex()}:{key.hex()}")' "${password}" > "${tls}/password.db"
+          printf 'password-authenticator.name=file\nfile.password-file=/etc/trino/password.db\n' \
+            > "${tls}/password-authenticator.properties"
+          docker run --rm --entrypoint cat trinodb/trino:484 /etc/trino/config.properties > "${tls}/config.properties"
+          cat >> "${tls}/config.properties" <<EOF
+          http-server.https.enabled=true
+          http-server.https.port=8443
+          http-server.https.keystore.path=/etc/trino/tls/server.pem
+          http-server.authentication.type=PASSWORD
+          http-server.authentication.allow-insecure-over-http=true
+          internal-communication.shared-secret=$(openssl rand -hex 32)
+          EOF
+          docker run -d --name trino -p 8080:8080 -p 8443:8443 \
+            -v "${tls}/server.pem:/etc/trino/tls/server.pem:ro" \
+            -v "${tls}/config.properties:/etc/trino/config.properties:ro" \
+            -v "${tls}/password-authenticator.properties:/etc/trino/password-authenticator.properties:ro" \
+            -v "${tls}/password.db:/etc/trino/password.db:ro" \
+            trinodb/trino:484
+          for _ in $(seq 120); do
+            if docker exec trino trino --execute 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          echo "DATAGREP_TRINO=127.0.0.1:8080 datagrep" >> "${GITHUB_ENV}"
+          echo "DATAGREP_TRINO_TLS=localhost:8443 datagrep ${password} ${tls}/ca.pem" >> "${GITHUB_ENV}"
+
+      - name: Build the sidecars
+        run: |
+          packaging/build-sidecars.sh linux/amd64
+          echo "DATAGREP_SIDECAR_DIR=${PWD}/dist/.sidecars/linux-amd64" >> "${GITHUB_ENV}"
+
+      - name: Go engine against Trino
+        run: go -C sidecar test -race -count=1 ./engines/trino/
+
+      - name: Rust sidecar crate against Trino
+        run: cargo test -p datagrep-drv-sidecar --test trino -- --nocapture
+
   macos-app:
     name: swift build (macos-14)
     # macos-14 ships Swift 5.10; Package.swift needs tools 6.1, which is on macos-15.

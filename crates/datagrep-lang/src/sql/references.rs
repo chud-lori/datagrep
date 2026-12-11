@@ -166,7 +166,9 @@ fn lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
                 let inner = raw.strip_suffix('`').unwrap_or(raw);
                 out.push(Lexeme::Quoted(unquote(inner, '`', clickhouse)));
             }
-            Chunk::Quoted(range, QuoteKind::DoubleIdent) if clickhouse => {
+            Chunk::Quoted(range, QuoteKind::DoubleIdent)
+                if clickhouse || dialect == SqlDialect::Trino =>
+            {
                 let raw = &stmt[range.start + 1..range.end];
                 let inner = raw.strip_suffix('"').unwrap_or(raw);
                 out.push(Lexeme::Quoted(unquote(inner, '"', clickhouse)));
@@ -198,6 +200,141 @@ fn lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
         }
     }
     out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Catalog,
+    Schema,
+    Object,
+}
+
+// Trino resolves `t`, `s.t` and `c.s.t` against the profile's catalog and schema, case-insensitively.
+pub fn foreign_namespaces(stmt: &str, catalog: &str, schema: Option<&str>) -> Vec<String> {
+    let lexemes = lexemes(stmt, SqlDialect::Trino);
+    let mut out: Vec<String> = trino_names(&lexemes)
+        .into_iter()
+        .filter_map(|(level, parts)| leaves(level, &parts, catalog, schema))
+        .collect();
+    out.dedup();
+    out
+}
+
+// The catalog or catalog.schema a name reaches outside the profile's, if any.
+fn leaves(level: Level, parts: &[String], catalog: &str, schema: Option<&str>) -> Option<String> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let (cat, sch) = match (level, parts) {
+        (Level::Object, [_]) => (None, None),
+        (Level::Object, [s, _]) | (Level::Schema, [s]) => (None, Some(s)),
+        (Level::Object, [c, s, _]) | (Level::Schema, [c, s]) => (Some(c), Some(s)),
+        (Level::Catalog, [c]) => (Some(c), None),
+        // The server refuses names with more parts; refusing here too costs nothing.
+        _ => return Some(parts.join(".")),
+    };
+    if let Some(c) = cat {
+        // The `system` catalog is server-wide metadata, like ClickHouse's `system` database.
+        if same(c, "system") {
+            return None;
+        }
+        if !same(c, catalog) {
+            return Some(c.clone());
+        }
+    }
+    match (sch, schema) {
+        (Some(s), Some(current)) if !same(s, current) && !same(s, "information_schema") => {
+            Some(format!("{}.{s}", cat.map_or(catalog, |c| c.as_str())))
+        }
+        _ => None,
+    }
+}
+
+// Every name a Trino statement resolves against the session's catalog and schema, with what it names.
+fn trino_names(lexemes: &[Lexeme<'_>]) -> Vec<(Level, Vec<String>)> {
+    let mut out = Vec::new();
+    let first = lexemes.first();
+    let mut scan_from = 0;
+    if first.is_some_and(|l| l.is_word(&["USE"])) {
+        out.extend(qualified(lexemes, 1).map(|n| (Level::Schema, n)));
+    } else if first.is_some_and(|l| l.is_word(&["DESCRIBE", "DESC", "CALL"])) {
+        out.extend(qualified(lexemes, 1).map(|n| (Level::Object, n)));
+    } else if first.is_some_and(|l| l.is_word(&["SHOW"])) {
+        out.extend(show_names(lexemes));
+        // Only a subquery, as in `SHOW STATS FOR (SELECT ...)`, reads tables the ordinary way.
+        scan_from = lexemes
+            .iter()
+            .position(|l| matches!(l, Lexeme::Open))
+            .unwrap_or(lexemes.len());
+    }
+
+    let mut in_list = false;
+    let mut expect_table = false;
+    let mut outer = Vec::new();
+    for (i, lexeme) in lexemes.iter().enumerate().skip(scan_from) {
+        if std::mem::take(&mut expect_table) {
+            out.extend(qualified(lexemes, i).map(|n| (Level::Object, n)));
+        }
+        match lexeme {
+            l if l.is_word(TABLE_KEYWORDS) => {
+                in_list = true;
+                expect_table = true;
+            }
+            l if l.is_word(LIST_ENDS) => in_list = false,
+            Lexeme::Comma => expect_table = in_list,
+            Lexeme::Open => outer.push(std::mem::replace(&mut in_list, false)),
+            Lexeme::Close => in_list = outer.pop().unwrap_or(false),
+            _ => {}
+        }
+    }
+    out
+}
+
+// SHOW names a catalog, a schema or a table depending on what it lists.
+fn show_names(lexemes: &[Lexeme<'_>]) -> Vec<(Level, Vec<String>)> {
+    let end = lexemes
+        .iter()
+        .position(|l| matches!(l, Lexeme::Open) || l.is_word(&["LIKE"]))
+        .unwrap_or(lexemes.len());
+    let head = &lexemes[..end];
+    let listed = head.get(1);
+    let from_level = if listed.is_some_and(|l| l.is_word(&["SCHEMAS", "ROLES", "ROLE", "CURRENT"]))
+    {
+        Level::Catalog
+    } else if listed.is_some_and(|l| l.is_word(&["COLUMNS", "BRANCHES"])) {
+        Level::Object
+    } else {
+        Level::Schema
+    };
+    let kinds = ["TABLE", "VIEW", "MATERIALIZED", "FUNCTION", "SCHEMA"];
+    let mut out = Vec::new();
+    for (i, lexeme) in head.iter().enumerate() {
+        let (level, start) = if lexeme.is_word(&["FROM", "IN"]) {
+            (from_level, i + 1)
+        } else if (i == 1 && lexeme.is_word(&["CREATE"])) || lexeme.is_word(&["ON", "FOR"]) {
+            (Level::Object, i + 1)
+        } else {
+            continue;
+        };
+        let at = start
+            + head[start..]
+                .iter()
+                .take_while(|l| l.is_word(&kinds))
+                .count();
+        let schema_kind = head[start..at].iter().any(|l| l.is_word(&["SCHEMA"]));
+        let level = if schema_kind { Level::Schema } else { level };
+        out.extend(qualified(head, at).map(|n| (level, n)));
+    }
+    out
+}
+
+// The dotted name starting at `at`, one string per part.
+fn qualified(lexemes: &[Lexeme<'_>], at: usize) -> Option<Vec<String>> {
+    let mut parts = vec![lexemes.get(at)?.name()?];
+    let mut i = at + 1;
+    while matches!(lexemes.get(i), Some(Lexeme::Dot)) {
+        parts.push(lexemes.get(i + 1)?.name()?);
+        i += 2;
+    }
+    Some(parts)
 }
 
 // A ClickHouse name with a backslash escape stays raw, so it can never match the current database.
@@ -419,6 +556,116 @@ mod tests {
         assert!(clickhouse("SELECT 'FROM prod.users' FROM t").is_empty());
         // `\x73` is `s` to the server; the gate does not decode it, so the name stays foreign.
         assert_eq!(clickhouse("SELECT * FROM `\\x73taging`.t").len(), 1);
+    }
+
+    fn trino(stmt: &str) -> Vec<String> {
+        foreign_namespaces(stmt, "memory", Some("default"))
+    }
+
+    #[test]
+    fn trino_names_resolve_against_the_profiles_catalog_and_schema() {
+        for (stmt, want) in [
+            ("SELECT * FROM tpch.tiny.nation", "tpch"),
+            ("SELECT * FROM \"tpch\".\"tiny\".nation", "tpch"),
+            ("SELECT * FROM memory.prod.t", "memory.prod"),
+            ("SELECT * FROM prod.t", "memory.prod"),
+            (
+                "SELECT * FROM t JOIN hive.web.page_views p ON t.id = p.id",
+                "hive",
+            ),
+            ("SELECT * FROM t, prod.u", "memory.prod"),
+            (
+                "SELECT * FROM t WHERE id IN (SELECT id FROM tpch.tiny.nation)",
+                "tpch",
+            ),
+            (
+                "WITH x AS (SELECT * FROM prod.t) SELECT * FROM x",
+                "memory.prod",
+            ),
+            ("EXPLAIN SELECT * FROM tpch.tiny.nation", "tpch"),
+            ("DESCRIBE tpch.tiny.nation", "tpch"),
+            ("DESC prod.t", "memory.prod"),
+            ("TABLE tpch.tiny.nation", "tpch"),
+            ("USE tpch.tiny", "tpch"),
+            ("USE prod", "memory.prod"),
+            ("INSERT INTO tpch.tiny.t VALUES (1)", "tpch"),
+            (
+                "CALL hive.system.sync_partition_metadata('s', 't', 'ADD')",
+                "hive",
+            ),
+            ("SELECT * FROM a.b.c.d", "a.b.c.d"),
+        ] {
+            assert_eq!(trino(stmt), [want], "{stmt}");
+        }
+    }
+
+    #[test]
+    fn trino_metadata_statements_name_catalogs_and_schemas_without_a_table() {
+        for (stmt, want) in [
+            ("SHOW SCHEMAS FROM tpch", "tpch"),
+            ("SHOW SCHEMAS IN \"tpch\" LIKE 't%'", "tpch"),
+            ("SHOW TABLES FROM prod", "memory.prod"),
+            ("SHOW TABLES IN tpch.tiny", "tpch"),
+            ("SHOW TABLES FROM memory.prod LIKE 'x'", "memory.prod"),
+            ("SHOW FUNCTIONS FROM hive.udf", "hive"),
+            ("SHOW COLUMNS FROM tpch.tiny.nation", "tpch"),
+            ("SHOW COLUMNS IN prod.t", "memory.prod"),
+            ("SHOW CREATE TABLE tpch.tiny.nation", "tpch"),
+            ("SHOW CREATE MATERIALIZED VIEW prod.mv", "memory.prod"),
+            ("SHOW CREATE SCHEMA tpch.tiny", "tpch"),
+            ("SHOW CREATE SCHEMA prod", "memory.prod"),
+            ("SHOW STATS FOR tpch.tiny.nation", "tpch"),
+            ("SHOW STATS FOR (SELECT * FROM tpch.tiny.nation)", "tpch"),
+            ("SHOW GRANTS ON TABLE prod.t", "memory.prod"),
+            ("SHOW GRANTS ON SCHEMA prod", "memory.prod"),
+            ("SHOW ROLES FROM hive", "hive"),
+            ("SHOW ROLE GRANTS IN hive", "hive"),
+            ("SHOW BRANCHES FROM TABLE iceberg.s.t", "iceberg"),
+        ] {
+            assert_eq!(trino(stmt), [want], "{stmt}");
+        }
+    }
+
+    #[test]
+    fn trino_reads_in_the_profiles_schema_stay_local() {
+        for stmt in [
+            "SELECT * FROM t",
+            "SELECT * FROM default.t",
+            "SELECT * FROM memory.default.t",
+            "SELECT * FROM MEMORY.\"Default\".T",
+            "SELECT t.a, s.t.b FROM t JOIN u ON t.id = u.id",
+            "SELECT * FROM information_schema.tables",
+            "SELECT * FROM memory.information_schema.columns",
+            "SELECT * FROM system.runtime.queries",
+            "SELECT * FROM \"system\".metadata.catalogs",
+            "SELECT * FROM UNNEST(ARRAY[1]) AS u(x)",
+            "SELECT 'FROM tpch.tiny.nation' FROM t -- FROM hive.x.y",
+            "SHOW CATALOGS",
+            "SHOW SCHEMAS",
+            "SHOW SCHEMAS FROM memory",
+            "SHOW TABLES",
+            "SHOW TABLES FROM default",
+            "SHOW TABLES FROM memory.default LIKE 'x'",
+            "SHOW COLUMNS FROM t",
+            "SHOW CREATE TABLE default.t",
+            "SHOW SESSION LIKE 'query%'",
+            "SHOW FUNCTIONS",
+            "DESCRIBE t",
+            "DESCRIBE OUTPUT q",
+            "USE default",
+            "USE memory.default",
+        ] {
+            assert!(trino(stmt).is_empty(), "{stmt}: {:?}", trino(stmt));
+        }
+    }
+
+    #[test]
+    fn trino_without_a_profile_schema_only_checks_the_catalog() {
+        let any_schema = |s: &str| foreign_namespaces(s, "memory", None);
+        assert!(any_schema("SELECT * FROM prod.t").is_empty());
+        assert!(any_schema("SHOW TABLES FROM prod").is_empty());
+        assert_eq!(any_schema("SELECT * FROM tpch.tiny.nation"), ["tpch"]);
+        assert_eq!(any_schema("SHOW SCHEMAS FROM tpch"), ["tpch"]);
     }
 
     #[test]
