@@ -283,6 +283,7 @@ mod imp {
         pub ssh_key_row: adw::EntryRow,
         pub ssh_secret_row: adw::PasswordEntryRow,
         pub url_row: adw::EntryRow,
+        pub install_row: adw::ActionRow,
         pub test_row: adw::ActionRow,
         pub swatches: Vec<(String, gtk::CheckButton)>,
         pub limit_row: adw::SpinRow,
@@ -301,6 +302,7 @@ mod imp {
         pub editing: Cell<bool>,
         pub syncing: Cell<bool>,
         pub testing: Cell<bool>,
+        pub installing: Cell<bool>,
         pub original_name: RefCell<String>,
         pub original_url_no_password: RefCell<String>,
         pub have_original: Cell<bool>,
@@ -367,6 +369,7 @@ impl ConnectionDialog {
         dialog.imp().original_name.replace(name.to_string());
         dialog.widgets().save_button.set_label("Save");
         dialog.seed_for_edit(name);
+        dialog.reshape_install_row();
         dialog
     }
 
@@ -416,6 +419,16 @@ impl ConnectionDialog {
         engine_row.set_model(Some(&gtk::StringList::new(&labels)));
         engine_row.set_factory(Some(&engine_factory()));
         connection_group.add(&engine_row);
+        let install_row = adw::ActionRow::new();
+        install_row.set_title("Install Engine");
+        install_row.set_visible(false);
+        install_row.add_prefix(&gtk::Image::from_icon_name("folder-download-symbolic"));
+        install_row.connect_activated(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |_| dialog.on_install_engine()
+        ));
+        connection_group.add(&install_row);
 
         let name_row = adw::EntryRow::new();
         name_row.set_title("Name");
@@ -677,6 +690,7 @@ impl ConnectionDialog {
                 ssh_key_row,
                 ssh_secret_row,
                 url_row,
+                install_row,
                 test_row,
                 swatches,
                 limit_row,
@@ -716,6 +730,57 @@ impl ConnectionDialog {
         if !file && !self.imp().syncing.get() {
             w.port_row.set_value(e.default_port.unwrap_or(0) as f64);
         }
+        self.reshape_install_row();
+    }
+
+    fn reshape_install_row(&self) {
+        let w = self.widgets();
+        let prompt = engine::install_prompt(self.current_engine());
+        w.install_row.set_visible(prompt.is_some());
+        if let Some((subtitle, can_install)) = prompt {
+            if !self.imp().installing.get() {
+                w.install_row
+                    .set_subtitle(&glib::markup_escape_text(&subtitle));
+            }
+            w.install_row.set_activatable(can_install);
+        }
+    }
+
+    fn on_install_engine(&self) {
+        if self.imp().installing.replace(true) {
+            return;
+        }
+        let e = self.current_engine();
+        self.widgets()
+            .install_row
+            .set_subtitle(&glib::markup_escape_text(&format!(
+                "Downloading the {} engine…",
+                e.display_name
+            )));
+        let id = e.id.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(crate::ffi::engine_install_json(&id).map(|_| id));
+        });
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            async move {
+                if let Ok(result) = rx.recv().await {
+                    dialog.imp().installing.set(false);
+                    match result {
+                        Ok(id) => {
+                            engine::mark_installed(&id);
+                            dialog.reshape_install_row();
+                        }
+                        Err(e) => dialog.widgets().install_row.set_subtitle(&format!(
+                            "Could not install: {}",
+                            glib::markup_escape_text(&e.0)
+                        )),
+                    }
+                }
+            }
+        ));
     }
 
     fn ssh_auth(&self) -> &'static str {

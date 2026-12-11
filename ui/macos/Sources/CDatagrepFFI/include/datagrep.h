@@ -33,8 +33,12 @@ void     datagrep_string_free(char *);
 
 /* Every engine this build can open, in picker order:
  * [{"id","display_name","origin","scheme","aliases","tls_scheme","default_port",
- *   "file_based","database_label","database_placeholder","example"}] */
+ *   "file_based","database_label","database_placeholder","example",
+ *   "installed","installable"}] */
 char *datagrep_engines_json(void);
+/* Downloads a sidecar engine this build pins by SHA-256 and installs it per user.
+ * BLOCKING (network). {"id","path"}, or NULL with *err_out set. */
+char *datagrep_engine_install_json(const char *engine, char **err_out);
 
 /* [{"name","driver","read_only","safety","confirm_writes","color","has_secret"}]
  * "safety" is this connection's rung on the query-safety ladder:

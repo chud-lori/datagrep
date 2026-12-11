@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use adw::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
@@ -18,6 +18,51 @@ pub struct Engine {
     pub default_port: Option<u16>,
     pub file_based: bool,
     pub database_label: String,
+    #[serde(default = "yes")]
+    pub installed: bool,
+    #[serde(default)]
+    pub installable: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+// Engines installed since the list was read; the list itself is read once.
+static INSTALLED_NOW: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn mark_installed(id: &str) {
+    if let Ok(mut ids) = INSTALLED_NOW.lock() {
+        ids.push(id.to_owned());
+    }
+}
+
+/// What the dialog says about a missing engine, and whether it can install it; None when installed.
+pub fn install_prompt(e: &Engine) -> Option<(String, bool)> {
+    let now = INSTALLED_NOW
+        .lock()
+        .map(|ids| ids.contains(&e.id))
+        .unwrap_or(false);
+    if e.installed || now {
+        return None;
+    }
+    Some(if e.installable {
+        (
+            format!(
+                "The {} engine is not installed. Downloads it and checks it against the hash built into datagrep.",
+                e.display_name
+            ),
+            true,
+        )
+    } else {
+        (
+            format!(
+                "The {} engine is not part of this build and cannot be downloaded here.",
+                e.display_name
+            ),
+            false,
+        )
+    })
 }
 
 /// The engines this build can open, in picker order, read once from the core.
@@ -304,6 +349,33 @@ mod tests {
             engine_by_id("ClickHouse").map(|e| e.default_port),
             Some(Some(9000))
         );
+    }
+
+    #[test]
+    fn a_missing_sidecar_engine_offers_an_install_until_it_is_installed() {
+        let engine = |installed, installable| Engine {
+            id: format!("test-engine-{installed}-{installable}"),
+            display_name: "Test".into(),
+            scheme: "test://".into(),
+            aliases: Vec::new(),
+            tls_scheme: None,
+            default_port: None,
+            file_based: false,
+            database_label: "Database".into(),
+            installed,
+            installable,
+        };
+        assert_eq!(install_prompt(&engine(true, false)), None);
+        assert_eq!(
+            install_prompt(&engine(false, false)).map(|p| p.1),
+            Some(false)
+        );
+        let missing = engine(false, true);
+        assert_eq!(install_prompt(&missing).map(|p| p.1), Some(true));
+        mark_installed(&missing.id);
+        assert_eq!(install_prompt(&missing), None);
+        let postgres = engine_by_id("postgres").unwrap();
+        assert!(postgres.installed && install_prompt(postgres).is_none());
     }
 
     #[test]

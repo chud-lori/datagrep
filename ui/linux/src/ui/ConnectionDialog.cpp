@@ -349,6 +349,23 @@ void ConnectionDialog::buildUi() {
     // Explicit: the default growth policy is style-dependent.
     connForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     connForm->addRow(QStringLiteral("Engine"), engineBox_);
+    installLabel_ = new QLabel(this);
+    installLabel_->setWordWrap(true);
+    installLabel_->setTextFormat(Qt::PlainText);
+    installLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    installLabel_->hide();
+    installButton_ = new QPushButton(QStringLiteral("Install Engine"), this);
+    installButton_->hide();
+    connect(installButton_, &QPushButton::clicked, this,
+            &ConnectionDialog::onInstallEngine);
+    installWatcher_ = new QFutureWatcher<QString>(this);
+    connect(installWatcher_, &QFutureWatcher<QString>::finished, this,
+            &ConnectionDialog::onInstallFinished);
+    auto* installRow = new QHBoxLayout();
+    installRow->addWidget(installButton_);
+    installRow->addStretch(1);
+    connForm->addRow(QString(), installLabel_);
+    connForm->addRow(QString(), installRow);
     connForm->addRow(QStringLiteral("Name"), nameEdit_);
     hostLabel_ = new QLabel(QStringLiteral("Host"), this);
     connForm->addRow(hostLabel_, hostPort);
@@ -548,6 +565,58 @@ void ConnectionDialog::reshapeForEngine(const Engine& e) {
     if (e.tlsScheme.isEmpty()) {
         tlsCheck_->setChecked(false);
     }
+    reshapeInstall();
+}
+
+void ConnectionDialog::reshapeInstall() {
+    const Engine* e = currentEngine();
+    const bool missing = e != nullptr && !dg::engineInstalled(*e);
+    installLabel_->setVisible(missing);
+    installButton_->setVisible(missing && e->installable);
+    if (!missing || installWatcher_->isRunning()) {
+        return;
+    }
+    installButton_->setEnabled(true);
+    installLabel_->setStyleSheet(QStringLiteral("color: gray;"));
+    installLabel_->setText(
+        e->installable
+            ? QStringLiteral("The %1 engine is not installed. Install Engine downloads it "
+                             "and checks it against the hash built into datagrep.")
+                  .arg(e->displayName)
+            : QStringLiteral("The %1 engine is not part of this build and cannot be "
+                             "downloaded here.")
+                  .arg(e->displayName));
+}
+
+void ConnectionDialog::onInstallEngine() {
+    const Engine* e = currentEngine();
+    if (e == nullptr || installWatcher_->isRunning()) {
+        return;
+    }
+    installButton_->setEnabled(false);
+    installLabel_->setStyleSheet(QStringLiteral("color: gray;"));
+    installLabel_->setText(QStringLiteral("Downloading the %1 engine…").arg(e->displayName));
+    installingId_ = e->id;
+    installWatcher_->setFuture(QtConcurrent::run([id = e->id.toStdString()]() -> QString {
+        try {
+            dg::engineInstallJson(id);
+            return QString();
+        } catch (const dg::Error& err) {
+            return QString::fromUtf8(err.what());
+        }
+    }));
+}
+
+void ConnectionDialog::onInstallFinished() {
+    const QString failure = installWatcher_->result();
+    if (failure.isEmpty()) {
+        dg::markEngineInstalled(installingId_);
+        reshapeInstall();
+        return;
+    }
+    installButton_->setEnabled(true);
+    installLabel_->setStyleSheet(QStringLiteral("color: #c0392b;"));
+    installLabel_->setText(QStringLiteral("Could not install: %1").arg(failure));
 }
 
 

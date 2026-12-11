@@ -384,6 +384,12 @@ inline std::string enginesJson() {
     return detail::takeOwnedString(datagrep_engines_json()).value_or("[]");
 }
 
+// Downloads and verifies a sidecar engine. Blocking: call it off the GUI thread.
+inline std::string engineInstallJson(const std::string& engineId) {
+    return detail::tryCallJson(
+        [&](char** err) { return datagrep_engine_install_json(engineId.c_str(), err); });
+}
+
 }  // namespace dg
 
 #endif  // DATAGREP_FFI_HPP
