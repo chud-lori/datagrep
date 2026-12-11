@@ -334,7 +334,8 @@ mod tests {
                 "oracle",
                 "postgres",
                 "redis",
-                "sqlite"
+                "sqlite",
+                "trino"
             ]
         );
     }

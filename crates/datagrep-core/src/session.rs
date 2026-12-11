@@ -653,15 +653,18 @@ impl SessionRegistry {
         if let Some(session) = sessions.get(&profile) {
             return Ok(session.clone());
         }
-        let database = match config.values.get("database") {
-            Some(ConfigValue::Str(db)) if !db.is_empty() => Some(Arc::from(db.as_str())),
+        let text = |key: &str| match config.values.get(key) {
+            Some(ConfigValue::Str(s)) if !s.is_empty() => Some(Arc::from(s.as_str())),
             _ => None,
         };
-        let gate = SafetyGate::new(
+        // Trino's catalog plays the database's part, with a schema inside it.
+        let database = text("database").or_else(|| text("catalog"));
+        let gate = SafetyGate::with_schema(
             profile,
             name,
             driver.capabilities().language,
             database,
+            text("schema"),
             level,
         );
         let session = Session::new(

@@ -257,6 +257,26 @@ fn classify_clickhouse(toks: &[Lexeme<'_>], idx: usize, first: &str) -> Option<S
     }
 }
 
+// Statements Trino reads differently; `None` falls through to the shared table.
+fn classify_trino(toks: &[Lexeme<'_>], idx: usize, first: &str) -> Option<StatementClass> {
+    use StatementClass::*;
+    let hit = |set: &[&str]| set.iter().any(|k| first.eq_ignore_ascii_case(k));
+    let word = |i: usize, k: &str| matches!(toks.get(idx + i), Some(Lexeme::Word(w)) if w.eq_ignore_ascii_case(k));
+    if hit(&["SHOW"]) && word(1, "STATS") && word(2, "FOR") {
+        // `SHOW STATS FOR (query)` plans its query, so it is a read only when the query is.
+        Some(prove_read(&toks[idx + 3..], SqlDialect::Trino))
+    } else if hit(&["SHOW", "DESCRIBE", "DESC"]) {
+        Some(prove_read(&toks[idx..], SqlDialect::Trino))
+    } else if hit(&["CALL", "REFRESH"]) {
+        // Procedures and materialized view refreshes change data.
+        Some(Write)
+    } else if hit(&["DENY"]) {
+        Some(Admin)
+    } else {
+        None
+    }
+}
+
 fn classify_from(toks: &[Lexeme<'_>], idx: usize, dialect: SqlDialect) -> (StatementClass, usize) {
     let Some(Lexeme::Word(first)) = toks.get(idx) else {
         return (StatementClass::Unknown, idx);
@@ -272,6 +292,11 @@ fn classify_from(toks: &[Lexeme<'_>], idx: usize, dialect: SqlDialect) -> (State
     }
     if dialect == SqlDialect::Clickhouse {
         if let Some(class) = classify_clickhouse(toks, idx, first) {
+            return (class, toks.len());
+        }
+    }
+    if dialect == SqlDialect::Trino {
+        if let Some(class) = classify_trino(toks, idx, first) {
             return (class, toks.len());
         }
     }
@@ -306,7 +331,15 @@ fn classify_explain(toks: &[Lexeme<'_>], mut idx: usize, dialect: SqlDialect) ->
     {
         idx += 1;
     }
-    if toks[start..idx].iter().any(is_analyze) {
+    let analyze = toks[start..idx].iter().any(is_analyze);
+    if dialect == SqlDialect::Trino {
+        // Planning alone resolves table functions, so even a plain EXPLAIN needs a proven statement.
+        return match classify_from(toks, idx, dialect).0 {
+            StatementClass::Read if analyze => StatementClass::Unknown,
+            class => class,
+        };
+    }
+    if analyze {
         classify_from(toks, idx, dialect).0
     } else {
         StatementClass::Read
@@ -757,6 +790,111 @@ const CLICKHOUSE_PURE_FUNCTIONS: &[&str] = &[
     "yesterday",
 ];
 
+// Trino built-ins with no side effects, matched case-insensitively as Trino does; `TABLE(...)` is never here.
+const TRINO_PURE_FUNCTIONS: &[&str] = &[
+    "approx_distinct",
+    "approx_most_frequent",
+    "approx_percentile",
+    "arbitrary",
+    "array_distinct",
+    "array_except",
+    "array_intersect",
+    "array_join",
+    "array_max",
+    "array_min",
+    "array_sort",
+    "array_union",
+    "arrays_overlap",
+    "at_timezone",
+    "cbrt",
+    "checksum",
+    "codepoint",
+    "contains",
+    "corr",
+    "count_if",
+    "covar_pop",
+    "covar_samp",
+    "crc32",
+    "date_diff",
+    "date_parse",
+    "day_of_week",
+    "day_of_year",
+    "dow",
+    "doy",
+    "element_at",
+    "filter",
+    "flatten",
+    "format_datetime",
+    "from_base64",
+    "from_iso8601_date",
+    "from_iso8601_timestamp",
+    "from_utf8",
+    "geometric_mean",
+    "histogram",
+    "human_readable_seconds",
+    "is_finite",
+    "is_infinite",
+    "is_nan",
+    "json_array_contains",
+    "json_array_get",
+    "json_exists",
+    "json_extract_scalar",
+    "json_format",
+    "json_parse",
+    "json_query",
+    "json_size",
+    "kurtosis",
+    "last_day_of_month",
+    "levenshtein_distance",
+    "listagg",
+    "log2",
+    "map",
+    "map_agg",
+    "map_concat",
+    "map_entries",
+    "map_filter",
+    "map_from_entries",
+    "map_keys",
+    "map_values",
+    "max_by",
+    "millisecond",
+    "min_by",
+    "multimap_agg",
+    "normalize",
+    "parse_datetime",
+    "parse_duration",
+    "reduce",
+    "regexp_extract",
+    "regexp_extract_all",
+    "regexp_split",
+    "sequence",
+    "sha256",
+    "sha512",
+    "skewness",
+    "slice",
+    "split",
+    "split_to_map",
+    "to_base64",
+    "to_iso8601",
+    "to_milliseconds",
+    "to_unixtime",
+    "to_utf8",
+    "transform",
+    "transform_keys",
+    "transform_values",
+    "try",
+    "url_extract_host",
+    "url_extract_parameter",
+    "url_extract_path",
+    "uuid",
+    "week_of_year",
+    "with_timezone",
+    "xxhash64",
+    "year_of_week",
+    "zip",
+    "zip_with",
+];
+
 // SELECT/VALUES is Read only when proven: INTO or a locking clause is a Write, an unvetted call is Unknown.
 fn prove_read(toks: &[Lexeme<'_>], dialect: SqlDialect) -> StatementClass {
     let word_at = |i: usize| match toks.get(i) {
@@ -791,6 +929,7 @@ fn prove_read(toks: &[Lexeme<'_>], dialect: SqlDialect) -> StatementClass {
                 listed(SYNTAX_BEFORE_PAREN, w)
                     || listed(PURE_FUNCTIONS, w)
                     || (dialect == SqlDialect::Clickhouse && CLICKHOUSE_PURE_FUNCTIONS.contains(&w))
+                    || (dialect == SqlDialect::Trino && listed(TRINO_PURE_FUNCTIONS, w))
             });
         if !vetted {
             class = StatementClass::Unknown;
@@ -1317,5 +1456,134 @@ mod tests {
         }
         assert_eq!(classify("SELECT toDate(x) FROM t"), Unknown);
         assert_eq!(classify("DESCRIBE t"), Unknown);
+    }
+
+    fn trino(stmt: &str) -> StatementClass {
+        super::classify(stmt, SqlDialect::Trino)
+    }
+
+    #[test]
+    fn trino_statements_that_run_or_change_something_are_not_reads() {
+        for (stmt, want) in [
+            ("INSERT INTO memory.default.t VALUES (1)", Write),
+            ("INSERT INTO t SELECT * FROM tpch.tiny.nation", Write),
+            ("CREATE TABLE t AS SELECT * FROM tpch.tiny.nation", Ddl),
+            ("CREATE TABLE IF NOT EXISTS t (x bigint)", Ddl),
+            ("DELETE FROM t WHERE x = 1", Write),
+            ("UPDATE t SET x = 2", Write),
+            (
+                "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE",
+                Write,
+            ),
+            ("TRUNCATE TABLE t", Ddl),
+            ("ALTER TABLE t EXECUTE optimize", Ddl),
+            ("DROP TABLE t", Ddl),
+            ("COMMENT ON TABLE t IS 'x'", Ddl),
+            (
+                "CALL system.runtime.kill_query(query_id => 'q', message => 'm')",
+                Write,
+            ),
+            (
+                "call iceberg.system.rollback_to_snapshot('s', 't', 1)",
+                Write,
+            ),
+            ("REFRESH MATERIALIZED VIEW mv", Write),
+            ("ANALYZE t", Admin),
+            ("SET SESSION query_max_run_time = '1s'", Admin),
+            (
+                "SET SESSION hive.insert_existing_partitions_behavior = 'OVERWRITE'",
+                Admin,
+            ),
+            ("SET ROLE admin", Admin),
+            ("SET PATH memory.default", Admin),
+            ("GRANT SELECT ON t TO u", Admin),
+            ("DENY DELETE ON t TO u", Admin),
+            ("START TRANSACTION READ WRITE", Tcl),
+            ("COMMIT", Tcl),
+            ("RESET SESSION query_max_run_time", Unknown),
+            ("USE memory.default", Unknown),
+            ("PREPARE q FROM DELETE FROM t", Unknown),
+            ("EXECUTE q", Unknown),
+            ("EXECUTE IMMEDIATE 'DELETE FROM t'", Unknown),
+            ("DEALLOCATE PREPARE q", Unknown),
+            ("EXPLAIN ANALYZE SELECT 1", Unknown),
+            ("EXPLAIN ANALYZE VERBOSE SELECT * FROM t", Unknown),
+            ("EXPLAIN ANALYZE INSERT INTO t VALUES (1)", Write),
+            ("EXPLAIN INSERT INTO t VALUES (1)", Write),
+            ("EXPLAIN (TYPE DISTRIBUTED) DELETE FROM t", Write),
+            (
+                "WITH FUNCTION f() RETURNS bigint RETURN 1 SELECT f()",
+                Unknown,
+            ),
+            ("TABLE t", Unknown),
+        ] {
+            assert_eq!(trino(stmt), want, "{stmt}");
+        }
+    }
+
+    #[test]
+    fn trino_table_functions_and_unvetted_calls_are_never_proven_reads() {
+        for stmt in [
+            "SELECT * FROM TABLE(postgres.system.query(query => 'DELETE FROM users'))",
+            "SELECT * FROM TABLE(system.query(query => 'SELECT 1'))",
+            "select * from table(sequence(start => 1, stop => 3))",
+            "SELECT * FROM t, TABLE(exclude_columns(input => TABLE(t), columns => DESCRIPTOR(a)))",
+            "SHOW STATS FOR (SELECT * FROM TABLE(system.query(query => 'DELETE FROM t')))",
+            "EXPLAIN SELECT * FROM TABLE(system.query(query => 'DELETE FROM t'))",
+            "EXPLAIN (TYPE VALIDATE) SELECT * FROM TABLE(system.query(query => 'x'))",
+            "WITH q AS (SELECT * FROM TABLE(system.query(query => 'x'))) SELECT * FROM q",
+            "SELECT memory.default.f(1)",
+            "SELECT sleep(1)",
+            "SELECT 1; DROP TABLE t",
+            "SELECT * FROM t MATCH_RECOGNIZE (PATTERN (a) DEFINE a AS true)",
+        ] {
+            assert_ne!(trino(stmt), Read, "{stmt}");
+        }
+    }
+
+    #[test]
+    fn trino_reads_are_proven() {
+        for stmt in [
+            "SELECT 1",
+            "select * from tpch.tiny.nation where n_name = 'x' -- ; delete",
+            "SELECT \"n_name\" FROM \"tpch\".\"tiny\".\"nation\"",
+            "SELECT count_if(x > 1), approx_distinct(y), APPROX_PERCENTILE(z, 0.5) FROM t",
+            "SELECT transform(a, x -> x + 1), element_at(m, 'k'), map_keys(m) FROM t",
+            "SELECT CAST(x AS map(varchar, integer)), CAST(y AS row(a bigint)), CAST(z AS timestamp(3) with time zone) FROM t",
+            "SELECT json_extract_scalar(j, '$.a'), date_diff('day', a, b), try(1 / 0) FROM t",
+            "SELECT * FROM UNNEST(ARRAY[1, 2]) AS u(x)",
+            "SELECT listagg(n, ',') WITHIN GROUP (ORDER BY n) FROM t",
+            "WITH x AS (SELECT 1 AS a) SELECT a FROM x",
+            "VALUES 1, 2",
+            "SHOW CATALOGS",
+            "SHOW SCHEMAS FROM tpch",
+            "SHOW TABLES FROM tpch.tiny LIKE 'n%'",
+            "SHOW COLUMNS FROM tpch.tiny.nation",
+            "SHOW CREATE TABLE memory.default.t",
+            "SHOW FUNCTIONS LIKE 'json%'",
+            "SHOW SESSION",
+            "SHOW STATS FOR tpch.tiny.nation",
+            "SHOW STATS FOR (SELECT * FROM tpch.tiny.nation WHERE n_regionkey = 1)",
+            "DESCRIBE tpch.tiny.nation",
+            "DESCRIBE OUTPUT q",
+            "EXPLAIN SELECT * FROM t",
+            "EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) SELECT * FROM t",
+            "SELECT 'it''s; DROP TABLE t' FROM t",
+            "SELECT 1 /* ; DROP TABLE t */",
+            "SELECT 1;",
+        ] {
+            assert_eq!(trino(stmt), Read, "{stmt}");
+        }
+    }
+
+    #[test]
+    fn trino_quoting_follows_standard_sql() {
+        // A backslash escapes nothing, so the quote closes and the INSERT is code.
+        assert_ne!(trino(r"SELECT 'a\', sleep(1) FROM t -- '"), Read);
+        // A `#` is not a comment and `$` quotes nothing.
+        assert_ne!(trino("SELECT 1 # x\n, sleep(1)"), Read);
+        assert_ne!(trino("SELECT $$, sleep(1) $$"), Read);
+        // Block comments do not nest, so the text after the first `*/` is code.
+        assert_ne!(trino("SELECT 1 /* /* */, sleep(1) /* */"), Read);
     }
 }

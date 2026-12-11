@@ -65,6 +65,7 @@ pub enum SqlDialect {
     Mssql,
     Clickhouse,
     Duckdb,
+    Trino,
 }
 
 #[cfg(test)]
