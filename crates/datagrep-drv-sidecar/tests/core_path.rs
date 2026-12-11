@@ -54,6 +54,15 @@ async fn core_on(
     mode: &'static str,
     safety: SafetyLevel,
 ) -> (CoreApi, ProfileId) {
+    core_in(manifest, mode, safety, None).await
+}
+
+async fn core_in(
+    manifest: &'static EngineManifest,
+    mode: &'static str,
+    safety: SafetyLevel,
+    database: Option<&str>,
+) -> (CoreApi, ProfileId) {
     let core = CoreApi::new();
     core.register_driver("fake", move || {
         Arc::new(SidecarDriver::with_program(
@@ -64,6 +73,9 @@ async fn core_on(
     });
     let mut values = BTreeMap::new();
     values.insert("password".into(), ConfigValue::Str("hunter2".into()));
+    if let Some(db) = database {
+        values.insert("database".into(), ConfigValue::Str(db.into()));
+    }
     let id = core
         .add_profile_full(Profile {
             id: ProfileId(0),
@@ -144,6 +156,34 @@ async fn a_clickhouse_write_never_reaches_the_sidecar_and_a_proven_read_does() {
         Err(DbError::Query { message, .. }) => assert!(message.contains("SELECT"), "{message}"),
         other => panic!("a proven read did not reach the sidecar: {:?}", other.err()),
     }
+}
+
+#[tokio::test]
+async fn a_clickhouse_read_of_another_database_never_reaches_the_sidecar() {
+    let (core, id) = core_in(
+        &FAKE_CLICKHOUSE,
+        "clickhouse-no-execute",
+        SafetyLevel::AuthWrites,
+        Some("staging"),
+    )
+    .await;
+    let lease = core.session(id).unwrap().acquire().await.unwrap();
+    for stmt in [
+        "SELECT * FROM prod.events",
+        "SELECT * FROM events e JOIN `prod`.users u ON e.uid = u.id",
+        "SELECT count() FROM events WHERE uid IN prod.banned",
+    ] {
+        match lease.execute(Request::native(stmt)).await {
+            Err(DbError::Safety { requirement, .. }) => {
+                assert_eq!(requirement, Requirement::Authenticate, "{stmt}")
+            }
+            other => panic!("{stmt} was not gated: {:?}", other.err()),
+        }
+    }
+    lease
+        .ping()
+        .await
+        .expect("the sidecar never saw an execute");
 }
 
 #[tokio::test]

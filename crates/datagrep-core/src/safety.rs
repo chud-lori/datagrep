@@ -570,6 +570,18 @@ mod tests {
     }
 
     #[test]
+    fn a_clickhouse_read_of_another_database_is_held_to_the_write_rung() {
+        let gate = pointed_at(SqlDialect::Clickhouse, Some("staging"));
+        assert!(gate.admit(&native("select * from prod.events")).is_err());
+        assert!(gate
+            .admit(&native("select * from \"prod\".events"))
+            .is_err());
+        assert!(gate.admit(&native("select * from Staging.events")).is_err());
+        assert!(gate.admit(&native("select * from staging.events")).is_ok());
+        assert!(gate.admit(&native("select * from system.parts")).is_ok());
+    }
+
+    #[test]
     fn schemas_and_unconfigured_databases_are_left_alone() {
         let pg = pointed_at(SqlDialect::Postgres, Some("staging"));
         assert!(pg.admit(&native("select * from prod.users")).is_ok());

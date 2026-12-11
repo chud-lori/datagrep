@@ -30,12 +30,24 @@ fn server() -> Option<Vec<String>> {
 }
 
 async fn profile(core: &CoreApi, spec: &[String], safety: SafetyLevel) -> ProfileId {
+    profile_in(core, spec, safety, None).await
+}
+
+async fn profile_in(
+    core: &CoreApi,
+    spec: &[String],
+    safety: SafetyLevel,
+    database: Option<&str>,
+) -> ProfileId {
     let (host, port) = spec[0].rsplit_once(':').expect("host:port");
     let mut values = BTreeMap::new();
     values.insert("host".into(), ConfigValue::Str(host.into()));
     values.insert("port".into(), ConfigValue::Num(port.parse().unwrap()));
     values.insert("user".into(), ConfigValue::Str(spec[1].clone()));
     values.insert("password".into(), ConfigValue::Str(spec[2].clone()));
+    if let Some(db) = database {
+        values.insert("database".into(), ConfigValue::Str(db.into()));
+    }
     core.add_profile_full(Profile {
         id: ProfileId(0),
         name: Arc::from("clickhouse"),
@@ -133,6 +145,56 @@ async fn the_gate_refuses_an_alter_and_the_server_never_sees_it() {
     // The control: the read went through the same gate and the server logged it.
     assert!(seen_by_server(&core, admin, &format!("{table}_read")).await > 0);
     rows(&core, admin, &format!("DROP TABLE default.{table}")).await;
+}
+
+#[tokio::test]
+async fn a_read_of_another_database_is_gated_and_the_server_never_sees_it() {
+    let Some(spec) = server() else { return };
+    let core = core();
+    let admin = profile(&core, &spec, SafetyLevel::Silent).await;
+    let guarded = profile_in(&core, &spec, SafetyLevel::AuthWrites, Some("default")).await;
+    let other = marker("other");
+    rows(
+        &core,
+        admin,
+        &format!("CREATE DATABASE IF NOT EXISTS {other}"),
+    )
+    .await;
+    for table in [format!("{other}.t"), format!("default.{other}")] {
+        rows(
+            &core,
+            admin,
+            &format!("CREATE TABLE IF NOT EXISTS {table} (x UInt8) ENGINE = Memory"),
+        )
+        .await;
+    }
+
+    let lease = core.session(guarded).unwrap().acquire().await.unwrap();
+    let foreign = format!("SELECT count() FROM {other}.t /* {other}_foreign */");
+    match lease.execute(Request::native(foreign.as_str())).await {
+        Err(DbError::Safety { requirement, .. }) => {
+            assert_eq!(requirement, Requirement::Authenticate)
+        }
+        other => panic!(
+            "a read of another database was not gated: {:?}",
+            other.err()
+        ),
+    }
+    let local = format!("SELECT count() FROM default.{other} /* {other}_local */");
+    lease
+        .execute(Request::native(local.as_str()))
+        .await
+        .unwrap();
+    drop(lease);
+
+    assert_eq!(
+        seen_by_server(&core, admin, &format!("{other}_foreign")).await,
+        0
+    );
+    // The control: a read of the profile's own database reached the server.
+    assert!(seen_by_server(&core, admin, &format!("{other}_local")).await > 0);
+    rows(&core, admin, &format!("DROP DATABASE {other}")).await;
+    rows(&core, admin, &format!("DROP TABLE default.{other}")).await;
 }
 
 // The core's result store caps what it keeps, so this counts straight off the gated lease.
