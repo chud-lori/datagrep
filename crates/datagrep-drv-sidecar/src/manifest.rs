@@ -18,7 +18,7 @@ pub struct EngineManifest {
     pub default_port: u16,
     // The default port with TLS on; None means the engine offers no TLS option.
     pub tls_port: Option<u16>,
-    // The config key the URL path fills, e.g. Oracle's service name.
+    // The config key the URL path fills, e.g. Oracle's service name; `a/b` takes two segments, the second optional.
     pub path_key: &'static str,
     pub path_label: &'static str,
     pub levels: &'static [(&'static str, ObjectKind)],
@@ -80,7 +80,33 @@ pub static CLICKHOUSE: EngineManifest = EngineManifest {
     browse: "-- @limit {limit}\nSELECT * FROM {object};",
 };
 
-pub static ENGINES: &[&EngineManifest] = &[&ORACLE, &CLICKHOUSE];
+pub static TRINO: EngineManifest = EngineManifest {
+    id: "trino",
+    display_name: "Trino",
+    program: "datagrep-sidecar-trino",
+    url_schemes: &["trino"],
+    language: LanguageId::Sql(SqlDialect::Trino),
+    flags: Caps::SERVER_CANCEL
+        .union(Caps::SCHEMA_DECLARED)
+        .union(Caps::READ_ONLY_SESSION)
+        .union(Caps::POSITIONAL_PARAMS),
+    param_style: ParamStyle::QuestionMark,
+    identifier_quote: '"',
+    default_port: 8080,
+    tls_port: Some(8443),
+    path_key: "catalog/schema",
+    path_label: "Catalog/Schema",
+    levels: &[
+        ("catalog", ObjectKind::Database),
+        ("schema", ObjectKind::Schema),
+        ("table", ObjectKind::Table),
+        ("column", ObjectKind::Column),
+    ],
+    env: &[],
+    browse: "-- @limit {limit}\nSELECT * FROM {object};",
+};
+
+pub static ENGINES: &[&EngineManifest] = &[&ORACLE, &CLICKHOUSE, &TRINO];
 
 pub fn manifest(id: &str) -> Option<&'static EngineManifest> {
     ENGINES.iter().copied().find(|m| m.id == id)
@@ -138,6 +164,10 @@ impl EngineManifest {
         out
     }
 
+    pub fn path_keys(&self) -> std::str::Split<'static, char> {
+        self.path_key.split('/')
+    }
+
     pub fn level_defs(&self) -> Vec<LevelDef> {
         self.levels
             .iter()
@@ -185,16 +215,14 @@ impl EngineManifest {
                     None,
                     true,
                 ),
-                field(
-                    self.path_key,
-                    self.path_label,
-                    FieldKind::Text,
-                    true,
-                    None,
-                    false,
-                ),
             ],
         };
+        let labels = self.path_label.split('/');
+        for (i, (key, label)) in self.path_keys().zip(labels).enumerate() {
+            schema
+                .fields
+                .push(field(key, label, FieldKind::Text, i == 0, None, false));
+        }
         if self.tls_port.is_some() {
             schema.fields.push(field(
                 "tls",

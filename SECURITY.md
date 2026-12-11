@@ -86,9 +86,17 @@ those values across the C ABI into the Swift UI.
   skip verification, and a failed handshake is an error rather than a plaintext
   retry (`sidecar/engines/clickhouse/tls_test.go`). A connection URL that asks
   for TLS (`secure=true` or `tls=true`) from an engine without it is rejected.
+- The Trino engine uses the same Go TLS settings over HTTPS. A password is sent
+  only with TLS on: a profile with a password and TLS off fails before anything
+  is dialled. A `nextUri` that is not `https` is refused rather than followed
+  (`sidecar/engines/trino/tls_test.go`).
 - Read-only mode reports whether it is *server-enforced* or *client-side*
   (`datagrep_api::Enforcement`) rather than claiming a guarantee the server is
-  not actually making.
+  not actually making. On Trino each statement runs in its own
+  `START TRANSACTION READ ONLY`, so the coordinator refuses connector writes and
+  procedure calls. A table function that passes SQL to another database (for
+  example `system.query`) is a read as far as Trino knows, so only the safety
+  gate, which never proves such a call is a read, covers it.
 
 **Be clear about TLS, because this is the gap most likely to matter to you:**
 PostgreSQL and MySQL connections are **not encrypted**. The PostgreSQL driver
@@ -110,8 +118,8 @@ supported answer until the drivers grow TLS.
   4 billion". A panic inside an FFI entry point is contained by `catch_unwind`;
   a panic in a driver task can still take a connection down mid-query.
 - The decoders are not fuzzed.
-- Only ClickHouse has a test proving a plaintext downgrade cannot happen
-  silently.
+- Only ClickHouse and Trino have tests proving a plaintext downgrade cannot
+  happen silently.
 
 ### 2. A hostile connection URL
 

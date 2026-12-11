@@ -273,7 +273,7 @@ impl Driver for SidecarDriver {
     }
 }
 
-// scheme://user:password@host:port/<path_key>[?secure=true]
+// scheme://user:password@host:port/<path_key>[/<second path key>][?secure=true]
 pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfig, ConfigError> {
     let invalid = |reason: &str| ConfigError::InvalidUrl {
         reason: reason.to_string(),
@@ -329,11 +329,10 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
     }
     values.insert("host".into(), ConfigValue::Str(host.to_string()));
     values.insert("port".into(), ConfigValue::Num(f64::from(port)));
-    if !path.is_empty() {
-        values.insert(
-            manifest.path_key.to_string(),
-            ConfigValue::Str(percent_decode(path)?),
-        );
+    let keys = manifest.path_keys();
+    let segments = path.splitn(keys.clone().count(), '/');
+    for (key, segment) in keys.zip(segments).filter(|(_, s)| !s.is_empty()) {
+        values.insert(key.to_string(), ConfigValue::Str(percent_decode(segment)?));
     }
     if manifest.tls_port.is_some() {
         values.insert("tls".into(), ConfigValue::Bool(tls));
@@ -392,7 +391,7 @@ fn percent_decode(s: &str) -> Result<String, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{CLICKHOUSE, ORACLE};
+    use crate::manifest::{CLICKHOUSE, ORACLE, TRINO};
 
     #[test]
     fn oracle_urls_fill_the_schema_fields() {
@@ -448,6 +447,36 @@ mod tests {
             .unwrap()
             .values
             .contains_key("tls"));
+    }
+
+    #[test]
+    fn trino_urls_fill_the_catalog_and_the_schema() {
+        let s = |cfg: &ConnectionConfig, k: &str| match cfg.values.get(k) {
+            Some(ConfigValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let both = parse_url(&TRINO, "trino://alice@coord:8080/tpch/tiny").unwrap();
+        assert_eq!(s(&both, "catalog").as_deref(), Some("tpch"));
+        assert_eq!(s(&both, "schema").as_deref(), Some("tiny"));
+        let catalog = parse_url(&TRINO, "trino://alice@coord/hive").unwrap();
+        assert_eq!(s(&catalog, "catalog").as_deref(), Some("hive"));
+        assert_eq!(s(&catalog, "schema"), None);
+        assert_eq!(catalog.values["port"], ConfigValue::Num(8080.0));
+        let tls = parse_url(&TRINO, "trino://alice@coord/hive/web?secure=true").unwrap();
+        assert_eq!(tls.values["port"], ConfigValue::Num(8443.0));
+        assert_eq!(tls.values["tls"], ConfigValue::Bool(true));
+        let fields: Vec<(String, bool)> = TRINO
+            .config_schema()
+            .fields
+            .iter()
+            .map(|f| (f.key.to_string(), f.required))
+            .collect();
+        assert!(fields.contains(&("catalog".into(), true)), "{fields:?}");
+        assert!(fields.contains(&("schema".into(), false)), "{fields:?}");
+        assert_eq!(
+            TRINO.browse_statement(&["tpch".into(), "ti\"ny".into(), "nation".into()], 500),
+            "-- @limit 500\nSELECT * FROM \"tpch\".\"ti\"\"ny\".\"nation\";"
+        );
     }
 
     #[test]
