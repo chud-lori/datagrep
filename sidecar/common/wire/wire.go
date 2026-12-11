@@ -27,6 +27,7 @@ const (
 var (
 	LanguageUnclassified = json.RawMessage(`"Unclassified"`)
 	LanguageClickhouse   = json.RawMessage(`{"Sql":"Clickhouse"}`)
+	LanguageTrino        = json.RawMessage(`{"Sql":"Trino"}`)
 	LanguageCql          = json.RawMessage(`"Cql"`)
 )
 

@@ -6,7 +6,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use datagrep_api::error::DbError;
 use datagrep_api::request::{Op, Request};
 use datagrep_api::safety::{Attestation, Requirement, SafetyLevel};
-use datagrep_api::LanguageId;
+use datagrep_api::{LanguageId, SqlDialect};
+use datagrep_lang::sql::references;
 use datagrep_lang::StatementClass;
 
 use crate::api::ProfileId;
@@ -67,6 +68,7 @@ pub struct SafetyGate {
     name: Arc<str>,
     language: LanguageId,
     database: Option<Arc<str>>,
+    schema: Option<Arc<str>>,
     state: Mutex<GateState>,
     seed: u64,
     next: AtomicU64,
@@ -80,11 +82,24 @@ impl SafetyGate {
         database: Option<Arc<str>>,
         level: SafetyLevel,
     ) -> Arc<Self> {
+        Self::with_schema(profile, name, language, database, None, level)
+    }
+
+    // For a profile that also names a schema inside its database, as Trino's catalog.schema does.
+    pub fn with_schema(
+        profile: ProfileId,
+        name: impl Into<Arc<str>>,
+        language: LanguageId,
+        database: Option<Arc<str>>,
+        schema: Option<Arc<str>>,
+        level: SafetyLevel,
+    ) -> Arc<Self> {
         Arc::new(Self {
             profile,
             name: name.into(),
             language,
             database,
+            schema,
             state: Mutex::new(GateState {
                 level,
                 pending: Vec::new(),
@@ -323,9 +338,12 @@ impl SafetyGate {
             return false;
         };
         match self.language {
+            LanguageId::Sql(SqlDialect::Trino) => {
+                let schema = self.schema.as_deref();
+                !references::foreign_namespaces(stmt, current, schema).is_empty()
+            }
             LanguageId::Sql(dialect) => {
-                !datagrep_lang::sql::references::foreign_databases(stmt, dialect, current)
-                    .is_empty()
+                !references::foreign_databases(stmt, dialect, current).is_empty()
             }
             // A Cassandra profile's database is its keyspace.
             LanguageId::Cql => !datagrep_lang::cql::foreign_keyspaces(stmt, current).is_empty(),
@@ -379,7 +397,6 @@ fn describe_op(op: &Op) -> String {
 mod tests {
     use super::*;
     use datagrep_api::request::{ExecOpts, MutationBatch};
-    use datagrep_api::SqlDialect;
 
     fn gate(level: SafetyLevel) -> Arc<SafetyGate> {
         SafetyGate::new(
@@ -641,6 +658,36 @@ mod tests {
         }
         assert!(clickhouse.admit(&native("show tables from system")).is_ok());
         assert!(clickhouse.admit(&native("exists database staging")).is_ok());
+    }
+
+    #[test]
+    fn a_trino_read_of_another_catalog_or_schema_is_held_to_the_write_rung() {
+        let gate = SafetyGate::with_schema(
+            ProfileId(1),
+            "staging",
+            LanguageId::Sql(SqlDialect::Trino),
+            Some(Arc::from("memory")),
+            Some(Arc::from("default")),
+            SafetyLevel::WarnWrites,
+        );
+        for stmt in [
+            "select * from tpch.tiny.nation",
+            "select * from memory.prod.t",
+            "select * from prod.t",
+            "show tables from prod",
+            "show schemas from tpch",
+            "describe tpch.tiny.nation",
+        ] {
+            assert!(gate.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in [
+            "select * from t",
+            "select * from memory.default.t",
+            "select * from system.runtime.queries",
+            "show tables",
+        ] {
+            assert!(gate.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
     }
 
     #[test]

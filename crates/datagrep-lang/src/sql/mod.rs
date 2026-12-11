@@ -30,6 +30,9 @@ pub static MSSQL: SqlLanguage = SqlLanguage {
 pub static CLICKHOUSE: SqlLanguage = SqlLanguage {
     dialect: SqlDialect::Clickhouse,
 };
+pub static TRINO: SqlLanguage = SqlLanguage {
+    dialect: SqlDialect::Trino,
+};
 
 impl Language for SqlLanguage {
     fn id(&self) -> LanguageId {
