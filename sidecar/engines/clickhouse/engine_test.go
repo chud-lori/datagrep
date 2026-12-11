@@ -60,6 +60,9 @@ func TestBlockSizeFollowsTheFetchHintAboveAGranule(t *testing.T) {
 	if got := (&chConn{}).settings(wire.ExecuteParams{ReadOnlyAssert: true})["readonly"]; got != 2 {
 		t.Errorf("readonly %v, want 2", got)
 	}
+	if got, ok := (&chConn{lockedSettings: true}).settings(wire.ExecuteParams{ReadOnlyAssert: true})["readonly"]; ok {
+		t.Errorf("a readonly=1 user was sent readonly %v", got)
+	}
 }
 
 func TestColumnTypesMapOntoLogicalTypes(t *testing.T) {
@@ -341,6 +344,15 @@ func TestLiveAReadOnlyUserCanStillQuery(t *testing.T) {
 		t.Fatalf("a readonly=1 user could not query: %v", err)
 	}
 	drain(t, cur)
+	c.SetReadOnly(ctx, true)
+	cur, _, err = c.Execute(ctx, wire.ExecuteParams{Text: "SELECT 1", FetchRows: 500, ReadOnlyAssert: true}, nil)
+	if err != nil {
+		t.Fatalf("a readonly=1 user could not query with read-only on: %v", err)
+	}
+	drain(t, cur)
+	if _, _, err := c.Execute(ctx, wire.ExecuteParams{Text: "SELECT 1 SETTINGS readonly = 0"}, nil); err == nil {
+		t.Fatal("a readonly=1 user lifted its own read-only")
+	}
 }
 
 func TestLiveCatalog(t *testing.T) {

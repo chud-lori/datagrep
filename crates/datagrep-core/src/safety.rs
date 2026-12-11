@@ -582,6 +582,32 @@ mod tests {
     }
 
     #[test]
+    fn a_metadata_read_of_another_database_is_held_to_the_write_rung() {
+        let mysql = pointed_at(SqlDialect::Mysql, Some("staging"));
+        for stmt in [
+            "show tables from prod",
+            "show columns from users from prod",
+            "show create database prod",
+            "explain prod.users",
+        ] {
+            assert!(mysql.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        assert!(mysql.admit(&native("show tables from staging")).is_ok());
+        assert!(mysql.admit(&native("show columns from users")).is_ok());
+
+        let clickhouse = pointed_at(SqlDialect::Clickhouse, Some("staging"));
+        for stmt in [
+            "show tables in prod",
+            "show dictionaries from prod",
+            "exists database prod",
+        ] {
+            assert!(clickhouse.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        assert!(clickhouse.admit(&native("show tables from system")).is_ok());
+        assert!(clickhouse.admit(&native("exists database staging")).is_ok());
+    }
+
+    #[test]
     fn schemas_and_unconfigured_databases_are_left_alone() {
         let pg = pointed_at(SqlDialect::Postgres, Some("staging"));
         assert!(pg.admit(&native("select * from prod.users")).is_ok());

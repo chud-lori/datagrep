@@ -170,15 +170,22 @@ async fn a_read_of_another_database_is_gated_and_the_server_never_sees_it() {
     }
 
     let lease = core.session(guarded).unwrap().acquire().await.unwrap();
-    let foreign = format!("SELECT count() FROM {other}.t /* {other}_foreign */");
-    match lease.execute(Request::native(foreign.as_str())).await {
-        Err(DbError::Safety { requirement, .. }) => {
-            assert_eq!(requirement, Requirement::Authenticate)
+    for foreign in [
+        format!("SELECT count() FROM {other}.t /* {other}_foreign */"),
+        format!("SHOW TABLES FROM {other} /* {other}_foreign */"),
+        format!("SHOW COLUMNS FROM t FROM {other} /* {other}_foreign */"),
+        format!("SHOW CREATE DATABASE {other} /* {other}_foreign */"),
+        format!("EXISTS DATABASE {other} /* {other}_foreign */"),
+    ] {
+        match lease.execute(Request::native(foreign.as_str())).await {
+            Err(DbError::Safety { requirement, .. }) => {
+                assert_eq!(requirement, Requirement::Authenticate, "{foreign}")
+            }
+            other => panic!(
+                "a read of another database was not gated: {foreign}: {:?}",
+                other.err()
+            ),
         }
-        other => panic!(
-            "a read of another database was not gated: {:?}",
-            other.err()
-        ),
     }
     let local = format!("SELECT count() FROM default.{other} /* {other}_local */");
     lease
