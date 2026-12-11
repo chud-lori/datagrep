@@ -46,8 +46,10 @@ any `Cargo.lock` change.
 
 ## Engine sidecars (Go)
 
-The `golang` SDK extension builds `sidecar/` in the same module, installing
-the binaries into `/app/lib/datagrep/sidecars/`. Go is offline too, so
+Go from the official go.dev tarball, pinned by version and sha256 in the
+manifest, builds `sidecar/` in the same module, installing the binaries into
+`/app/lib/datagrep/sidecars/`. `ci/gates.sh` fails when that version differs
+from the Go that `sidecar/go.mod` pins. Go is offline too, so
 `generate-go-sources.sh` resolves the module graph for linux/amd64 and
 linux/arm64. It writes each `.mod` and `.zip` from proxy.golang.org into
 `go-sources.json`, with its sha256 pinned. flatpak-builder lays those files out
