@@ -94,11 +94,11 @@ modules:
       # Pinned Go, not the golang SDK extension, whose version floats; ci/gates.sh holds it equal to sidecar/go.mod.
       - type: archive
         only-arches: [x86_64]
-        url: https://go.dev/dl/go1.26.12.linux-amd64.tar.gz
-        sha256: 625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
+        url: https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+        sha256: 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
         dest: go
       - type: archive
         only-arches: [aarch64]
-        url: https://go.dev/dl/go1.26.12.linux-arm64.tar.gz
-        sha256: f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
+        url: https://go.dev/dl/go1.27.5.linux-arm64.tar.gz
+        sha256: 6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
         dest: go
