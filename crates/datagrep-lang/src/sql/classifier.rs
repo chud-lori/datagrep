@@ -67,8 +67,12 @@ fn significant_lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
 
 pub fn classify(stmt: &str, dialect: SqlDialect) -> StatementClass {
     let toks = significant_lexemes(stmt, dialect);
-    match classify_from(&toks, 0).0 {
+    match classify_from(&toks, 0, dialect).0 {
         StatementClass::Read if has_executable_comment(stmt) || has_inner_semicolon(&toks) => {
+            StatementClass::Unknown
+        }
+        // ClickHouse quotes with `$tag$` heredocs whose rules this lexer does not mirror.
+        StatementClass::Read if dialect == SqlDialect::Clickhouse && stmt.contains('$') => {
             StatementClass::Unknown
         }
         class => class,
@@ -208,18 +212,45 @@ fn classify_keyword(word: &str) -> Option<StatementClass> {
     }
 }
 
-fn classify_from(toks: &[Lexeme<'_>], idx: usize) -> (StatementClass, usize) {
+// Statements only ClickHouse has; `None` falls through to the shared table.
+fn classify_clickhouse(toks: &[Lexeme<'_>], idx: usize, first: &str) -> Option<StatementClass> {
+    use StatementClass::*;
+    let hit = |set: &[&str]| set.iter().any(|k| first.eq_ignore_ascii_case(k));
+    if hit(&["DESCRIBE", "DESC", "EXISTS"]) {
+        Some(prove_read(&toks[idx..], SqlDialect::Clickhouse))
+    } else if hit(&["ATTACH", "DETACH", "EXCHANGE", "UNDROP"]) {
+        Some(Ddl)
+    } else if hit(&["SYSTEM", "OPTIMIZE", "BACKUP", "RESTORE"]) {
+        Some(Admin)
+    } else if hit(&["ALTER"])
+        && toks[idx..].iter().any(
+            |t| matches!(t, Lexeme::Word(w) if w.eq_ignore_ascii_case("UPDATE") || w.eq_ignore_ascii_case("DELETE")),
+        )
+    {
+        // ALTER TABLE ... UPDATE/DELETE is a mutation of rows, not of the schema.
+        Some(Write)
+    } else {
+        None
+    }
+}
+
+fn classify_from(toks: &[Lexeme<'_>], idx: usize, dialect: SqlDialect) -> (StatementClass, usize) {
     let Some(Lexeme::Word(first)) = toks.get(idx) else {
         return (StatementClass::Unknown, idx);
     };
     if first.eq_ignore_ascii_case("WITH") {
-        return (classify_with(toks, idx + 1), toks.len());
+        return (classify_with(toks, idx + 1, dialect), toks.len());
     }
     if first.eq_ignore_ascii_case("SELECT") || first.eq_ignore_ascii_case("VALUES") {
-        return (prove_read(&toks[idx..]), idx + 1);
+        return (prove_read(&toks[idx..], dialect), idx + 1);
     }
     if first.eq_ignore_ascii_case("EXPLAIN") {
-        return (classify_explain(toks, idx + 1), toks.len());
+        return (classify_explain(toks, idx + 1, dialect), toks.len());
+    }
+    if dialect == SqlDialect::Clickhouse {
+        if let Some(class) = classify_clickhouse(toks, idx, first) {
+            return (class, toks.len());
+        }
     }
     match classify_keyword(first) {
         Some(class) => (class, idx + 1),
@@ -228,7 +259,7 @@ fn classify_from(toks: &[Lexeme<'_>], idx: usize) -> (StatementClass, usize) {
 }
 
 // EXPLAIN ANALYZE executes its statement, so it takes that statement's class.
-fn classify_explain(toks: &[Lexeme<'_>], mut idx: usize) -> StatementClass {
+fn classify_explain(toks: &[Lexeme<'_>], mut idx: usize, dialect: SqlDialect) -> StatementClass {
     const OPTIONS: &[&str] = &[
         "ANALYZE",
         "ANALYSE",
@@ -253,13 +284,13 @@ fn classify_explain(toks: &[Lexeme<'_>], mut idx: usize) -> StatementClass {
         idx += 1;
     }
     if toks[start..idx].iter().any(is_analyze) {
-        classify_from(toks, idx).0
+        classify_from(toks, idx, dialect).0
     } else {
         StatementClass::Read
     }
 }
 
-fn classify_with(toks: &[Lexeme<'_>], mut idx: usize) -> StatementClass {
+fn classify_with(toks: &[Lexeme<'_>], mut idx: usize, dialect: SqlDialect) -> StatementClass {
     if matches!(toks.get(idx), Some(Lexeme::Word(w)) if w.eq_ignore_ascii_case("RECURSIVE")) {
         idx += 1;
     }
@@ -293,7 +324,7 @@ fn classify_with(toks: &[Lexeme<'_>], mut idx: usize) -> StatementClass {
                     None => return StatementClass::Unknown,
                 };
                 if body_class == StatementClass::Read {
-                    body_class = classify_from(&toks[idx + 1..end - 1], 0).0;
+                    body_class = classify_from(&toks[idx + 1..end - 1], 0, dialect).0;
                 }
                 idx = end;
             }
@@ -307,7 +338,7 @@ fn classify_with(toks: &[Lexeme<'_>], mut idx: usize) -> StatementClass {
             _ => break,
         }
     }
-    match classify_from(toks, idx).0 {
+    match classify_from(toks, idx, dialect).0 {
         StatementClass::Read => body_class,
         class => class,
     }
@@ -625,8 +656,86 @@ const PURE_FUNCTIONS: &[&str] = &[
     "unnest",
 ];
 
+// ClickHouse built-ins with no side effects, matched with their exact case as ClickHouse does.
+const CLICKHOUSE_PURE_FUNCTIONS: &[&str] = &[
+    "addDays",
+    "addHours",
+    "any",
+    "anyLast",
+    "argMax",
+    "argMin",
+    "arrayJoin",
+    "arrayMap",
+    "arrayFilter",
+    "avgIf",
+    "cityHash64",
+    "countIf",
+    "dateDiff",
+    "empty",
+    "formatDateTime",
+    "groupArray",
+    "groupUniqArray",
+    "has",
+    "intDiv",
+    "isNotNull",
+    "isNull",
+    "JSONExtract",
+    "JSONExtractString",
+    "lowerUTF8",
+    "maxIf",
+    "median",
+    "minIf",
+    "multiIf",
+    "notEmpty",
+    "numbers",
+    "parseDateTimeBestEffort",
+    "quantile",
+    "quantileExact",
+    "quantiles",
+    "sipHash64",
+    "splitByChar",
+    "splitByString",
+    "subtractDays",
+    "sumIf",
+    "toDate",
+    "toDateTime",
+    "toDateTime64",
+    "toDayOfMonth",
+    "toDayOfWeek",
+    "toDecimal64",
+    "toFloat64",
+    "toHour",
+    "toInt32",
+    "toInt64",
+    "toMinute",
+    "toMonth",
+    "toStartOfDay",
+    "toStartOfHour",
+    "toStartOfMinute",
+    "toStartOfMonth",
+    "toStartOfWeek",
+    "toStartOfYear",
+    "toString",
+    "today",
+    "topK",
+    "toTypeName",
+    "toUInt32",
+    "toUInt64",
+    "toUInt8",
+    "toUnixTimestamp",
+    "toUUID",
+    "toYear",
+    "toYYYYMM",
+    "toYYYYMMDD",
+    "uniq",
+    "uniqExact",
+    "upperUTF8",
+    "version",
+    "yesterday",
+];
+
 // SELECT/VALUES is Read only when proven: INTO or a locking clause is a Write, an unvetted call is Unknown.
-fn prove_read(toks: &[Lexeme<'_>]) -> StatementClass {
+fn prove_read(toks: &[Lexeme<'_>], dialect: SqlDialect) -> StatementClass {
     let word_at = |i: usize| match toks.get(i) {
         Some(Lexeme::Word(w)) => Some(*w),
         _ => None,
@@ -655,7 +764,11 @@ fn prove_read(toks: &[Lexeme<'_>]) -> StatementClass {
             continue;
         }
         let vetted = !matches!(prev, Some(Lexeme::Dot))
-            && word.is_some_and(|w| listed(SYNTAX_BEFORE_PAREN, w) || listed(PURE_FUNCTIONS, w));
+            && word.is_some_and(|w| {
+                listed(SYNTAX_BEFORE_PAREN, w)
+                    || listed(PURE_FUNCTIONS, w)
+                    || (dialect == SqlDialect::Clickhouse && CLICKHOUSE_PURE_FUNCTIONS.contains(&w))
+            });
         if !vetted {
             class = StatementClass::Unknown;
         }
@@ -1065,5 +1178,90 @@ mod tests {
         ] {
             assert_eq!(classify(stmt), Read, "{stmt}");
         }
+    }
+
+    fn clickhouse(stmt: &str) -> StatementClass {
+        super::classify(stmt, SqlDialect::Clickhouse)
+    }
+
+    #[test]
+    fn clickhouse_quoting_rules_decide_what_is_code() {
+        for stmt in [
+            r"SELECT 'a\'', (SELECT 1 INTO OUTFILE '/tmp/x') -- '",
+            "SELECT 1 # '\n, (SELECT 1 INTO OUTFILE '/tmp/x') -- '",
+            "SELECT 1 /* /* */ 'x */ INTO OUTFILE '/tmp/x' -- '",
+            r"SELECT `a\``, 1 INTO OUTFILE '/tmp/x'",
+            r#"SELECT "a\"", 1 INTO OUTFILE '/tmp/x'"#,
+        ] {
+            assert_eq!(clickhouse(stmt), Write, "{stmt}");
+        }
+        assert_eq!(clickhouse("SELECT 1 /* /* */ INTO OUTFILE '/x' */"), Read);
+    }
+
+    #[test]
+    fn clickhouse_heredocs_are_never_proven_reads() {
+        for stmt in [
+            "SELECT $$'$$, sleep(3) -- '",
+            "SELECT $1$'$1$, sleep(3) -- '",
+            "SELECT 1 AS x$a$, 2",
+        ] {
+            assert_eq!(clickhouse(stmt), Unknown, "{stmt}");
+        }
+    }
+
+    #[test]
+    fn clickhouse_only_statements_are_not_reads() {
+        for (stmt, want) in [
+            ("SYSTEM DROP DNS CACHE", Admin),
+            ("OPTIMIZE TABLE t FINAL DEDUPLICATE", Admin),
+            ("KILL QUERY WHERE query_id = 'x'", Admin),
+            ("BACKUP TABLE t TO Disk('backups', 't.zip')", Admin),
+            ("RESTORE TABLE t FROM Disk('backups', 't.zip')", Admin),
+            ("SET readonly = 0", Admin),
+            ("ALTER TABLE t UPDATE x = 1 WHERE 1", Write),
+            ("alter table t delete where id = 7", Write),
+            ("ALTER TABLE t ADD COLUMN y UInt8", Ddl),
+            ("EXCHANGE TABLES a AND b", Ddl),
+            ("ATTACH TABLE t", Ddl),
+            ("DETACH TABLE t PERMANENTLY", Ddl),
+            ("UNDROP TABLE t", Ddl),
+            ("RENAME TABLE a TO b", Ddl),
+            ("TRUNCATE TABLE t", Ddl),
+            ("INSERT INTO t SELECT * FROM u", Write),
+            ("INSERT INTO FUNCTION file('x.csv') SELECT 1", Write),
+            ("DELETE FROM t WHERE 1", Write),
+            ("UPDATE t SET x = 1 WHERE 1", Write),
+            ("SELECT * FROM t INTO OUTFILE 'x.csv'", Write),
+            ("DESCRIBE url('http://h/x.csv', CSV)", Unknown),
+            ("SELECT * FROM url('http://h/x.csv', CSV)", Unknown),
+            ("SELECT * FROM remote('h', db.t)", Unknown),
+            ("SELECT sleep(3)", Unknown),
+            ("SELECT ToDate(x) FROM t", Unknown),
+            ("USE other", Unknown),
+        ] {
+            assert_eq!(clickhouse(stmt), want, "{stmt}");
+        }
+    }
+
+    #[test]
+    fn clickhouse_reads_are_proven() {
+        for stmt in [
+            "SELECT 1",
+            "SHOW TABLES",
+            "SHOW CREATE TABLE t",
+            "DESCRIBE TABLE t",
+            "DESC t",
+            "EXISTS TABLE db.t",
+            "EXPLAIN SELECT 1",
+            "SELECT number FROM numbers(10)",
+            "SELECT toStartOfDay(ts), uniq(user_id), countIf(ok) FROM events GROUP BY 1",
+            "SELECT quantile(0.9)(latency) FROM requests",
+            "SELECT * FROM system.numbers LIMIT 10 SETTINGS max_threads = 1",
+            "WITH x AS (SELECT toDate(ts) AS d FROM t) SELECT d FROM x",
+        ] {
+            assert_eq!(clickhouse(stmt), Read, "{stmt}");
+        }
+        assert_eq!(classify("SELECT toDate(x) FROM t"), Unknown);
+        assert_eq!(classify("DESCRIBE t"), Unknown);
     }
 }

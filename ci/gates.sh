@@ -144,8 +144,10 @@ else
   fi
 
   # Our own packages are Apache-2.0 via the repo-root LICENSE, which go-licenses cannot see from sidecar/.
+  # segmentio/asm (via clickhouse-go) is MIT No Attribution, a licence go-licenses cannot classify.
   if go -C "${sidecar_dir}" run "${go_licenses_pkg}" check ./... \
-       --allowed_licenses="${go_licenses_allowed}" --ignore "$(go -C "${sidecar_dir}" list -m)"; then
+       --allowed_licenses="${go_licenses_allowed}" --ignore "$(go -C "${sidecar_dir}" list -m)" \
+       --ignore github.com/segmentio/asm; then
     echo "go-licenses: OK"
   else
     fail_gate "go-licenses check (sidecar dependency licence not allowed)"

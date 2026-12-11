@@ -9,25 +9,25 @@ pub fn register_drivers(core: &CoreApi) {
     core.register_driver("postgres", || {
         Arc::new(datagrep_drv_postgres::PostgresDriver::new())
     });
-    core.register_driver("oracle", || {
-        Arc::new(datagrep_drv_sidecar::SidecarDriver::new(
-            &datagrep_drv_sidecar::ORACLE,
-        ))
-    });
+    for manifest in datagrep_drv_sidecar::ENGINES {
+        core.register_driver(manifest.id, || {
+            Arc::new(datagrep_drv_sidecar::SidecarDriver::new(manifest))
+        });
+    }
 }
 
-pub fn known_driver_ids() -> &'static [&'static str] {
-    &["sqlite", "postgres", "oracle"]
+pub fn known_driver_ids() -> Vec<&'static str> {
+    let sidecars = datagrep_drv_sidecar::ENGINES.iter().map(|m| m.id);
+    ["sqlite", "postgres"].into_iter().chain(sidecars).collect()
 }
 
 pub fn driver_for(id: &str) -> Option<Arc<dyn datagrep_api::Driver>> {
     match id {
         "sqlite" => Some(Arc::new(datagrep_drv_sqlite::SqliteDriver::new())),
         "postgres" => Some(Arc::new(datagrep_drv_postgres::PostgresDriver::new())),
-        "oracle" => Some(Arc::new(datagrep_drv_sidecar::SidecarDriver::new(
-            &datagrep_drv_sidecar::ORACLE,
-        ))),
-        _ => None,
+        other => datagrep_drv_sidecar::manifest(other).map(|m| {
+            Arc::new(datagrep_drv_sidecar::SidecarDriver::new(m)) as Arc<dyn datagrep_api::Driver>
+        }),
     }
 }
 
@@ -36,10 +36,9 @@ pub fn driver_for_url(url: &str) -> Option<(&'static str, Arc<dyn datagrep_api::
         Some(("sqlite", driver_for("sqlite")?))
     } else if url.starts_with("postgres://") || url.starts_with("postgresql://") {
         Some(("postgres", driver_for("postgres")?))
-    } else if url.starts_with("oracle://") {
-        Some(("oracle", driver_for("oracle")?))
     } else {
-        None
+        let manifest = datagrep_drv_sidecar::manifest_for_url(url)?;
+        Some((manifest.id, driver_for(manifest.id)?))
     }
 }
 
@@ -51,8 +50,7 @@ pub fn language_for_driver(id: &str) -> Option<datagrep_api::LanguageId> {
         "postgres" => Some(datagrep_api::LanguageId::Sql(
             datagrep_api::SqlDialect::Postgres,
         )),
-        "oracle" => Some(datagrep_drv_sidecar::ORACLE.language),
-        _ => None,
+        other => datagrep_drv_sidecar::manifest(other).map(|m| m.language),
     }
 }
 

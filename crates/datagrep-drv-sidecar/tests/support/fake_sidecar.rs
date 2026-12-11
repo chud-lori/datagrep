@@ -127,6 +127,7 @@ impl Fake {
             "silent" => return,
             "wrong-language" => (json!({ "Sql": "Postgres" }), SERVER_CANCEL),
             "widen-caps" => (json!("Unclassified"), SERVER_CANCEL | 1),
+            m if m.starts_with("clickhouse") => (json!({ "Sql": "Clickhouse" }), SERVER_CANCEL),
             _ => (json!("Unclassified"), SERVER_CANCEL),
         };
         self.ok(
@@ -166,7 +167,7 @@ impl Fake {
     }
 
     fn execute(&self, id: &Json, p: &Json) {
-        if self.mode == "no-execute" {
+        if self.mode.ends_with("no-execute") {
             std::process::exit(9);
         }
         let text = p["text"].as_str().unwrap_or("");

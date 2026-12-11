@@ -16,4 +16,4 @@ pub use catalog::SidecarCatalog;
 pub use connection::SidecarConnection;
 pub use cursor::SidecarCursor;
 pub use driver::{parse_url, SidecarDriver};
-pub use manifest::{manifest, manifest_for_url, EngineManifest, ENGINES, ORACLE};
+pub use manifest::{manifest, manifest_for_url, EngineManifest, CLICKHOUSE, ENGINES, ORACLE};

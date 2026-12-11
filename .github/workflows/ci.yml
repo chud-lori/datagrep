@@ -65,6 +65,52 @@ jobs:
       - name: Run Tier-1 gates
         run: ./ci/gates.sh
 
+  clickhouse-sidecar:
+    name: ClickHouse sidecar (docker)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Go (version from sidecar/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # The password is minted per run and masked, so none is committed.
+      - name: Start ClickHouse
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::${password}"
+          docker run -d --name clickhouse -p 9000:9000 \
+            -e CLICKHOUSE_USER=datagrep -e CLICKHOUSE_PASSWORD="${password}" \
+            clickhouse/clickhouse-server:25.8
+          for _ in $(seq 60); do
+            if docker exec clickhouse clickhouse-client --user datagrep --password "${password}" -q 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          echo "DATAGREP_CLICKHOUSE=127.0.0.1:9000 datagrep ${password}" >> "${GITHUB_ENV}"
+
+      - name: Build the sidecars
+        run: |
+          packaging/build-sidecars.sh linux/amd64
+          echo "DATAGREP_SIDECAR_DIR=${PWD}/dist/.sidecars/linux-amd64" >> "${GITHUB_ENV}"
+
+      - name: Go engine against ClickHouse
+        run: go -C sidecar test -race -count=1 ./engines/clickhouse/
+
+      - name: Rust sidecar crate against ClickHouse
+        run: cargo test -p datagrep-drv-sidecar --test clickhouse --test clickhouse_crash -- --nocapture
+
   macos-app:
     name: swift build (macos-14)
     # macos-14 ships Swift 5.10; Package.swift needs tools 6.1, which is on macos-15.

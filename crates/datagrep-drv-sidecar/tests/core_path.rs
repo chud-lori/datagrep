@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use datagrep_api::caps::{Caps, LanguageId, ParamStyle};
+use datagrep_api::caps::{Caps, LanguageId, ParamStyle, SqlDialect};
 use datagrep_api::config::{ConfigValue, ConnectionConfig};
 use datagrep_api::request::Request;
 use datagrep_api::safety::{Requirement, SafetyLevel};
@@ -26,11 +26,36 @@ static FAKE: EngineManifest = EngineManifest {
     env: &[],
 };
 
+// The fake's handshake declares ClickHouse in any mode named `clickhouse...`.
+static FAKE_CLICKHOUSE: EngineManifest = EngineManifest {
+    id: "fake",
+    display_name: "Fake",
+    program: "unused",
+    url_schemes: &["fake"],
+    language: LanguageId::Sql(SqlDialect::Clickhouse),
+    flags: Caps::SERVER_CANCEL,
+    param_style: ParamStyle::None,
+    identifier_quote: '`',
+    default_port: 1,
+    path_key: "database",
+    path_label: "Database",
+    levels: &[("table", ObjectKind::Table)],
+    env: &[],
+};
+
 async fn core_with(mode: &'static str, safety: SafetyLevel) -> (CoreApi, ProfileId) {
+    core_on(&FAKE, mode, safety).await
+}
+
+async fn core_on(
+    manifest: &'static EngineManifest,
+    mode: &'static str,
+    safety: SafetyLevel,
+) -> (CoreApi, ProfileId) {
     let core = CoreApi::new();
     core.register_driver("fake", move || {
         Arc::new(SidecarDriver::with_program(
-            &FAKE,
+            manifest,
             env!("CARGO_BIN_EXE_datagrep-sidecar-fake"),
             vec![mode.into()],
         ))
@@ -70,6 +95,53 @@ async fn the_safety_gate_refuses_before_a_frame_is_written_and_fails_closed_on_r
         .ping()
         .await
         .expect("the sidecar never saw an execute");
+}
+
+#[tokio::test]
+async fn a_clickhouse_write_never_reaches_the_sidecar_and_a_proven_read_does() {
+    let (core, id) = core_on(
+        &FAKE_CLICKHOUSE,
+        "clickhouse-no-execute",
+        SafetyLevel::AuthWrites,
+    )
+    .await;
+    let lease = core.session(id).unwrap().acquire().await.unwrap();
+    for stmt in [
+        "ALTER TABLE events DELETE WHERE 1",
+        "ALTER TABLE events ADD COLUMN x UInt8",
+        "INSERT INTO events SELECT * FROM staging",
+        "OPTIMIZE TABLE events FINAL",
+        "SYSTEM DROP DNS CACHE",
+        "SET readonly = 0",
+        "SELECT * FROM url('http://h/x.csv', CSV)",
+        "SELECT $$'$$, sleep(3) -- '",
+        "SELECT 1; DROP TABLE events",
+    ] {
+        match lease.execute(Request::native(stmt)).await {
+            Err(DbError::Safety { requirement, .. }) => {
+                assert_eq!(requirement, Requirement::Authenticate, "{stmt}")
+            }
+            other => panic!("{stmt} was not gated: {:?}", other.err()),
+        }
+    }
+    lease
+        .ping()
+        .await
+        .expect("the sidecar never saw an execute");
+    drop(lease);
+
+    let (core, id) = core_on(&FAKE_CLICKHOUSE, "clickhouse", SafetyLevel::AuthWrites).await;
+    let lease = core.session(id).unwrap().acquire().await.unwrap();
+    // The fake answers any SQL with a query error, so reaching it is the proof the gate let it by.
+    match lease
+        .execute(Request::native(
+            "SELECT toDate(ts), count() FROM events GROUP BY 1",
+        ))
+        .await
+    {
+        Err(DbError::Query { message, .. }) => assert!(message.contains("SELECT"), "{message}"),
+        other => panic!("a proven read did not reach the sidecar: {:?}", other.err()),
+    }
 }
 
 #[tokio::test]

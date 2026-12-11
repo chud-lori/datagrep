@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use datagrep_api::caps::{Capabilities, Caps, LanguageId, ParamStyle};
+use datagrep_api::caps::{Capabilities, Caps, LanguageId, ParamStyle, SqlDialect};
 use datagrep_api::catalog::{Enumeration, LevelDef, ObjectKind};
 use datagrep_api::config::{ConfigField, ConfigSchema, ConfigValue, FieldKind};
 
@@ -47,7 +47,31 @@ pub static ORACLE: EngineManifest = EngineManifest {
     env: &[],
 };
 
-pub static ENGINES: &[&EngineManifest] = &[&ORACLE];
+pub static CLICKHOUSE: EngineManifest = EngineManifest {
+    id: "clickhouse",
+    display_name: "ClickHouse",
+    program: "datagrep-sidecar-clickhouse",
+    url_schemes: &["clickhouse"],
+    language: LanguageId::Sql(SqlDialect::Clickhouse),
+    flags: Caps::SERVER_CANCEL
+        .union(Caps::SCHEMA_DECLARED)
+        .union(Caps::READ_ONLY_SESSION)
+        .union(Caps::POSITIONAL_PARAMS),
+    param_style: ParamStyle::QuestionMark,
+    identifier_quote: '`',
+    // The native protocol port; the HTTP port is not what the sidecar dials.
+    default_port: 9000,
+    path_key: "database",
+    path_label: "Database",
+    levels: &[
+        ("database", ObjectKind::Database),
+        ("table", ObjectKind::Table),
+        ("column", ObjectKind::Column),
+    ],
+    env: &[],
+};
+
+pub static ENGINES: &[&EngineManifest] = &[&ORACLE, &CLICKHOUSE];
 
 pub fn manifest(id: &str) -> Option<&'static EngineManifest> {
     ENGINES.iter().copied().find(|m| m.id == id)
