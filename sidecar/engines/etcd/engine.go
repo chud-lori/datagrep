@@ -17,6 +17,7 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -27,6 +28,8 @@ import (
 const version = "0.5.4"
 
 type engine struct{}
+
+func (engine) Tunnels() {}
 
 // rootCAs nil verifies against the system trust store; tests swap in their own CA.
 var rootCAs *x509.CertPool
@@ -106,6 +109,16 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 		Password:    p.Secrets["password"].Reveal(),
 		Logger:      zap.NewNop(),
 	}
+	dial := func(ctx context.Context, addr string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	}
+	if p.Tunnel {
+		if p.Dial == nil {
+			return nil, wire.Server{}, wire.Errorf(wire.KindConnect, "SSH tunnel unavailable")
+		}
+		dial = p.Dial
+		conf.DialOptions = []grpc.DialOption{grpc.WithContextDialer(p.Dial)}
+	}
 	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if secure {
@@ -113,7 +126,7 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 		if err != nil {
 			return nil, wire.Server{}, err
 		}
-		if err := handshake(dctx, host, port, tc); err != nil {
+		if err := handshake(dctx, dial, net.JoinHostPort(host, strconv.Itoa(port)), tc); err != nil {
 			return nil, wire.Server{}, connectError(dctx, err)
 		}
 		conf.TLS = tc
@@ -135,8 +148,8 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 }
 
 // handshake tries TLS once by itself: gRPC retries a failed handshake until the deadline and reports only that.
-func handshake(ctx context.Context, host string, port int, conf *tls.Config) error {
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+func handshake(ctx context.Context, dial func(context.Context, string) (net.Conn, error), addr string, conf *tls.Config) error {
+	raw, err := dial(ctx, addr)
 	if err != nil {
 		return err
 	}

@@ -26,6 +26,8 @@ const minPageRows = 100
 
 type engine struct{}
 
+func (engine) Tunnels() {}
+
 // rootCAs nil verifies against the system trust store; tests swap in their own CA.
 var rootCAs *x509.CertPool
 
@@ -48,12 +50,13 @@ func str(cfg map[string]any, key string) string {
 type dialer struct {
 	addr string
 	tls  *tls.Config
+	dial func(context.Context, string) (net.Conn, error)
 	mu   sync.Mutex
 	err  error
 }
 
 func (d *dialer) DialHost(ctx context.Context, _ *gocql.HostInfo) (*gocql.DialedHost, error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", d.addr)
+	conn, err := d.dial(ctx, d.addr)
 	if err != nil {
 		return nil, d.fail(err)
 	}
@@ -108,7 +111,18 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 	if host == "" {
 		return nil, wire.Server{}, wire.Errorf(wire.KindConfig, "host is required")
 	}
-	d := &dialer{addr: net.JoinHostPort(host, strconv.Itoa(port))}
+	d := &dialer{addr: net.JoinHostPort(host, strconv.Itoa(port)), dial: func(ctx context.Context, addr string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	}}
+	contact := d.addr
+	if p.Tunnel {
+		if p.Dial == nil {
+			return nil, wire.Server{}, wire.Errorf(wire.KindConnect, "SSH tunnel unavailable")
+		}
+		d.dial = p.Dial
+		// The host may resolve only beyond the tunnel, so gocql gets a literal it need not look up; DialHost ignores it.
+		contact = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	}
 	switch on := p.Config["tls"].(type) {
 	case bool:
 		if on {
@@ -122,7 +136,7 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 		Username: user,
 		Password: p.Secrets["password"].Reveal(),
 	}}
-	cluster := gocql.NewCluster(d.addr)
+	cluster := gocql.NewCluster(contact)
 	cluster.Keyspace = keyspace
 	cluster.Authenticator = auth
 	cluster.HostDialer = d
