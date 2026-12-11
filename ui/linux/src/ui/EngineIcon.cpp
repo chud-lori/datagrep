@@ -238,6 +238,8 @@ const QList<Engine>& engines() {
                 o.value(QStringLiteral("file_based")).toBool(),
                 o.value(QStringLiteral("database_label")).toString(),
                 o.value(QStringLiteral("database_placeholder")).toString(),
+                o.value(QStringLiteral("installed")).toBool(true),
+                o.value(QStringLiteral("installable")).toBool(false),
             });
         }
         return out;
@@ -254,6 +256,19 @@ const Engine* engineById(const QString& id) {
         }
     }
     return nullptr;
+}
+
+static QStringList& installedThisRun() {
+    static QStringList ids;
+    return ids;
+}
+
+bool engineInstalled(const Engine& e) {
+    return e.installed || installedThisRun().contains(e.id);
+}
+
+void markEngineInstalled(const QString& id) {
+    installedThisRun().append(id);
 }
 
 QString engineDisplayName(const QString& driverId) {

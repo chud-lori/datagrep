@@ -20,12 +20,18 @@ struct Engine {
     bool fileBased;
     QString databaseLabel;
     QString databasePlaceholder;
+    bool installed;    // false for a sidecar engine whose binary is missing
+    bool installable;  // datagrep_engine_install_json can download it
 };
 
 // In picker order, read once from the core.
 const QList<Engine>& engines();
 
 const Engine* engineById(const QString& id);
+
+// The list is read once, so an install during this run is recorded here.
+bool engineInstalled(const Engine& e);
+void markEngineInstalled(const QString& id);
 
 QString canonicalDriverId(const QString& id);
 

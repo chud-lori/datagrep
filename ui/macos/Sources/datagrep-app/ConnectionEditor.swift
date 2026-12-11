@@ -364,10 +364,85 @@ final class ConnectionDraft: ObservableObject, Identifiable {
 
 // MARK: - shared field views
 
+/// Engine downloads for this run; the engine list itself is read once.
+@MainActor
+final class EngineInstaller: ObservableObject {
+    static let shared = EngineInstaller()
+
+    @Published private(set) var installed: Set<String> = []
+    @Published private(set) var running: String?
+    @Published private(set) var failures: [String: String] = [:]
+
+    func isMissing(_ e: ConnectionEngine) -> Bool {
+        !e.isInstalled && !installed.contains(e.id)
+    }
+
+    func install(_ e: ConnectionEngine) {
+        guard running == nil, e.isInstallable else { return }
+        running = e.id
+        failures[e.id] = nil
+        let id = e.id
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: String?
+            do { try ConnectionEngines.install(id: id) } catch { failure = "\(error)" }
+            DispatchQueue.main.async {
+                let installer = EngineInstaller.shared
+                installer.running = nil
+                if let failure {
+                    installer.failures[id] = failure
+                } else {
+                    installer.installed.insert(id)
+                }
+            }
+        }
+    }
+}
+
+/// Shown under the picker while the chosen engine's binary is missing.
+struct EngineInstallRow: View {
+    let engine: ConnectionEngine
+    @ObservedObject var installer = EngineInstaller.shared
+
+    var body: some View {
+        if installer.isMissing(engine) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(installer.failures[engine.id] == nil ? Color.secondary : Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+                if engine.isInstallable {
+                    Button("Install Engine") { installer.install(engine) }
+                        .controlSize(.small)
+                        .disabled(installer.running != nil)
+                }
+            }
+        }
+    }
+
+    private var message: String {
+        if installer.running == engine.id { return "Downloading the \(engine.displayName) engine…" }
+        if let failure = installer.failures[engine.id] { return "Could not install: \(failure)" }
+        return engine.isInstallable
+            ? "The \(engine.displayName) engine is not installed. Install Engine downloads it and checks it against the hash built into datagrep."
+            : "The \(engine.displayName) engine is not part of this build and cannot be downloaded here."
+    }
+}
+
 struct EnginePicker: View {
     @ObservedObject var form: ConnectionForm
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            grid
+            if let engine = form.engine {
+                EngineInstallRow(engine: engine)
+            }
+        }
+    }
+
+    private var grid: some View {
         // Six to a row, so more engines wrap instead of widening the sheet.
         LazyVGrid(
             columns: Array(repeating: GridItem(.fixed(74), spacing: 6), count: 6),

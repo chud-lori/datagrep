@@ -6,10 +6,10 @@ use std::sync::Arc;
 use datagrep_ffi::{
     datagrep_browse_statement, datagrep_catalog_children_json, datagrep_catalog_describe_json,
     datagrep_complete_forget, datagrep_complete_json, datagrep_core_free, datagrep_core_new,
-    datagrep_derive_statement, datagrep_engines_json, datagrep_export_cancel,
-    datagrep_export_formats_json, datagrep_export_free, datagrep_export_start,
-    datagrep_export_status_json, datagrep_filter_operators_json, datagrep_mutate,
-    datagrep_profiles_add, datagrep_profiles_list_json, datagrep_profiles_remove,
+    datagrep_derive_statement, datagrep_engine_install_json, datagrep_engines_json,
+    datagrep_export_cancel, datagrep_export_formats_json, datagrep_export_free,
+    datagrep_export_start, datagrep_export_status_json, datagrep_filter_operators_json,
+    datagrep_mutate, datagrep_profiles_add, datagrep_profiles_list_json, datagrep_profiles_remove,
     datagrep_query_cancel, datagrep_query_free, datagrep_query_on_progress, datagrep_query_rows,
     datagrep_query_run, datagrep_query_status_json, datagrep_reread_documents, datagrep_rows_cell,
     datagrep_rows_cell_detail_json, datagrep_rows_cell_kind, datagrep_rows_column_names_json,
@@ -424,6 +424,14 @@ pub fn sql_format(driver_id: &str, sql: &str) -> Result<String, Error> {
 pub fn engines_json() -> Result<String, Error> {
     owned_string_from_ffi(datagrep_engines_json())
         .ok_or_else(|| Error("the engine list is unavailable".to_owned()))
+}
+
+/// Downloads and verifies a sidecar engine. Blocking: call it off the main thread.
+pub fn engine_install_json(engine_id: &str) -> Result<String, Error> {
+    let id = nul_terminated(engine_id)?;
+    let mut err: *mut c_char = std::ptr::null_mut();
+    let raw = unsafe { datagrep_engine_install_json(id.as_ptr(), &mut err) };
+    owned_string_from_ffi(raw).ok_or_else(|| error_from_ffi(err))
 }
 
 /// The formats this engine can export, as the engine's JSON list.
