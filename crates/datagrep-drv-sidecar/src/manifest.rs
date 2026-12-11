@@ -16,6 +16,8 @@ pub struct EngineManifest {
     pub param_style: ParamStyle,
     pub identifier_quote: char,
     pub default_port: u16,
+    // The default port with TLS on; None means the engine offers no TLS option.
+    pub tls_port: Option<u16>,
     // The config key the URL path fills, e.g. Oracle's service name.
     pub path_key: &'static str,
     pub path_label: &'static str,
@@ -37,6 +39,7 @@ pub static ORACLE: EngineManifest = EngineManifest {
     param_style: ParamStyle::ColonNamed,
     identifier_quote: '"',
     default_port: 1521,
+    tls_port: None,
     path_key: "service",
     path_label: "Service name",
     levels: &[
@@ -61,6 +64,7 @@ pub static CLICKHOUSE: EngineManifest = EngineManifest {
     identifier_quote: '`',
     // The native protocol port; the HTTP port is not what the sidecar dials.
     default_port: 9000,
+    tls_port: Some(9440),
     path_key: "database",
     path_label: "Database",
     levels: &[
@@ -118,7 +122,7 @@ impl EngineManifest {
             default,
             secret,
         };
-        ConfigSchema {
+        let mut schema = ConfigSchema {
             fields: vec![
                 field(
                     "host",
@@ -154,6 +158,17 @@ impl EngineManifest {
                     false,
                 ),
             ],
+        };
+        if self.tls_port.is_some() {
+            schema.fields.push(field(
+                "tls",
+                "TLS (certificate verified)",
+                FieldKind::Bool,
+                false,
+                Some(ConfigValue::Bool(false)),
+                false,
+            ));
         }
+        schema
     }
 }

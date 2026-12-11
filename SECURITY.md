@@ -80,6 +80,12 @@ those values across the C ABI into the Swift UI.
   Elasticsearch and MongoDB — use rustls + ring, and `deny.toml` bans
   `native-tls`/`openssl`/`openssl-sys` so a transitive default feature cannot
   quietly add a second stack with different defaults.
+- The ClickHouse engine runs out of process, in a Go sidecar, and its TLS is
+  Go's `crypto/tls`. With `tls` on, the certificate and host name are verified
+  against the system trust store, TLS 1.2 is the floor, there is no option to
+  skip verification, and a failed handshake is an error rather than a plaintext
+  retry (`sidecar/engines/clickhouse/tls_test.go`). A connection URL that asks
+  for TLS (`secure=true` or `tls=true`) from an engine without it is rejected.
 - Read-only mode reports whether it is *server-enforced* or *client-side*
   (`datagrep_api::Enforcement`) rather than claiming a guarantee the server is
   not actually making.
@@ -104,7 +110,7 @@ supported answer until the drivers grow TLS.
   4 billion". A panic inside an FFI entry point is contained by `catch_unwind`;
   a panic in a driver task can still take a connection down mid-query.
 - The decoders are not fuzzed.
-- There is no per-driver test proving a plaintext downgrade cannot happen
+- Only ClickHouse has a test proving a plaintext downgrade cannot happen
   silently.
 
 ### 2. A hostile connection URL
