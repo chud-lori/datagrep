@@ -96,7 +96,7 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 		conn.Close()
 		return nil, wire.Server{}, connectError(err)
 	}
-	// A readonly=1 user may change no setting at all, so the block size stays the server's for one.
+	// A readonly=1 user may change no setting at all, so it gets no per-query settings.
 	var readonly uint8
 	if err := conn.QueryRow(ctx, "SELECT getSetting('readonly')").Scan(&readonly); err != nil {
 		conn.Close()
@@ -162,7 +162,7 @@ func (c *chConn) Ping(ctx context.Context) error {
 
 func (c *chConn) Close() error { return c.conn.Close() }
 
-// The server enforces read-only: every statement carries readonly=2, which still lets a query set its own limits.
+// The server enforces read-only: every statement carries readonly=2, or the user's own stricter readonly=1.
 func (c *chConn) SetReadOnly(_ context.Context, on bool) (string, error) {
 	c.readOnly.Store(on)
 	return wire.EnforcementServer, nil
@@ -171,7 +171,7 @@ func (c *chConn) SetReadOnly(_ context.Context, on bool) (string, error) {
 // clickhouse-go buffers whole server blocks, so the block size follows the parent's fetch size.
 func (c *chConn) settings(p wire.ExecuteParams) clickhouse.Settings {
 	s := clickhouse.Settings{}
-	if p.ReadOnlyAssert || c.readOnly.Load() {
+	if (p.ReadOnlyAssert || c.readOnly.Load()) && !c.lockedSettings {
 		s["readonly"] = 2
 	}
 	if p.FetchRows > 0 && !c.lockedSettings {
