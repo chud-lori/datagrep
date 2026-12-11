@@ -313,6 +313,9 @@ func (s *server) execute(raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, ok := c.impl.(ResumingConn); len(p.Resume) > 0 && !ok {
+		return nil, wire.Errorf(wire.KindUnsupported, "resuming a result on this engine")
+	}
 	args := make([]any, len(p.Params))
 	for i, raw := range p.Params {
 		if args[i], err = wire.DecodeParam(raw); err != nil {
@@ -386,7 +389,11 @@ func (s *server) fetch(raw json.RawMessage) (any, error) {
 	if rows == nil {
 		rows = [][]any{}
 	}
-	return wire.FetchReply{Batch: &wire.Batch{Rows: rows}}, nil
+	reply := wire.FetchReply{Batch: &wire.Batch{Rows: rows}}
+	if r, ok := cur.impl.(Resumable); ok && !done {
+		reply.Resume = r.Resume()
+	}
+	return reply, nil
 }
 
 func (s *server) forget(id uint64) *cursor {

@@ -47,6 +47,24 @@ static FAKE_CLICKHOUSE: EngineManifest = EngineManifest {
     browse: "",
 };
 
+static FAKE_CQL: EngineManifest = EngineManifest {
+    id: "fake",
+    display_name: "Fake",
+    program: "unused",
+    url_schemes: &["fake"],
+    language: LanguageId::Cql,
+    flags: Caps::empty(),
+    param_style: ParamStyle::QuestionMark,
+    identifier_quote: '"',
+    default_port: 1,
+    tls_port: None,
+    path_key: "database",
+    path_label: "Keyspace",
+    levels: &[("table", ObjectKind::Table)],
+    env: &[],
+    browse: "",
+};
+
 async fn core_with(mode: &'static str, safety: SafetyLevel) -> (CoreApi, ProfileId) {
     core_on(&FAKE, mode, safety).await
 }
@@ -228,4 +246,53 @@ async fn a_query_streams_and_cancels_through_the_normal_core_path() {
     .expect("the cancel resolved");
     let lease = core.session(id).unwrap().acquire().await.unwrap();
     lease.ping().await.expect("connection usable after cancel");
+}
+
+#[tokio::test]
+async fn a_cql_write_or_a_read_of_another_keyspace_never_reaches_the_sidecar() {
+    let (core, id) = core_in(
+        &FAKE_CQL,
+        "cql-no-execute",
+        SafetyLevel::AuthWrites,
+        Some("staging"),
+    )
+    .await;
+    let lease = core.session(id).unwrap().acquire().await.unwrap();
+    for stmt in [
+        "INSERT INTO events (k) VALUES (1)",
+        "UPDATE events SET v = 1 WHERE k = 1 IF v = 0",
+        "INSERT INTO events (k) VALUES (1) USING TIMESTAMP 5",
+        "BEGIN BATCH DELETE FROM events WHERE k = 1; APPLY BATCH",
+        "TRUNCATE events",
+        "CREATE MATERIALIZED VIEW v AS SELECT * FROM events WHERE k IS NOT NULL PRIMARY KEY (k)",
+        "CREATE FUNCTION f (x int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return x;'",
+        "GRANT MODIFY ON KEYSPACE staging TO r",
+        "SELECT my_udf(v) FROM events",
+        "SELECT * FROM prod.events",
+        "DESCRIBE KEYSPACE prod",
+        "USE prod",
+    ] {
+        match lease.execute(Request::native(stmt)).await {
+            Err(DbError::Safety { requirement, .. }) => {
+                assert_eq!(requirement, Requirement::Authenticate, "{stmt}")
+            }
+            other => panic!("{stmt} was not gated: {:?}", other.err()),
+        }
+    }
+    lease
+        .ping()
+        .await
+        .expect("the sidecar never saw an execute");
+    drop(lease);
+
+    let (core, id) = core_in(&FAKE_CQL, "cql", SafetyLevel::AuthWrites, Some("staging")).await;
+    let lease = core.session(id).unwrap().acquire().await.unwrap();
+    // The fake answers any CQL with a query error, so reaching it is the proof the gate let it by.
+    match lease
+        .execute(Request::native("SELECT * FROM staging.events WHERE k = 1"))
+        .await
+    {
+        Err(DbError::Query { message, .. }) => assert!(message.contains("SELECT"), "{message}"),
+        other => panic!("a proven read did not reach the sidecar: {:?}", other.err()),
+    }
 }

@@ -265,6 +265,10 @@ mod tests {
             browse_statement("oracle", &path(&["HR", "{limit}"]), None).unwrap(),
             "SELECT * FROM \"HR\".\"{limit}\" WHERE ROWNUM <= 500"
         );
+        assert_eq!(
+            browse_statement("cassandra", &path(&["Shop", "or\"ders"]), None).unwrap(),
+            "SELECT * FROM \"Shop\".\"or\"\"ders\" LIMIT 500"
+        );
         let err = browse_statement("clickhouse", &path(&["db"]), None).unwrap_err();
         assert!(err.contains("[database, table]"), "{err}");
     }

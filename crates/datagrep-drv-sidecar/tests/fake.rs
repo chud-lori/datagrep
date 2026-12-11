@@ -114,6 +114,30 @@ async fn streams_in_hint_sized_batches_until_eof() {
 }
 
 #[tokio::test]
+async fn the_cursor_carries_the_sidecars_resume_token_until_the_end() {
+    let conn = connect(&driver("ok")).await;
+    let mut cursor = conn.execute(Request::native("stream 25")).await.unwrap();
+    assert_eq!(cursor.resume_token(), None, "no batch read yet");
+    let mut tokens = Vec::new();
+    while cursor.next_batch(hint(10)).await.unwrap().is_some() {
+        tokens.push(cursor.resume_token().map(|t| t.0));
+    }
+    assert_eq!(
+        tokens,
+        [
+            Some(bytes::Bytes::from_static(b"left=15")),
+            Some(bytes::Bytes::from_static(b"left=5")),
+            None,
+        ]
+    );
+    assert_eq!(
+        cursor.resume_token(),
+        None,
+        "an exhausted cursor has nothing to resume"
+    );
+}
+
+#[tokio::test]
 async fn cells_decode_against_the_declared_shape() {
     let conn = connect(&driver("ok")).await;
     let mut cursor = conn.execute(Request::native("types")).await.unwrap();

@@ -1,6 +1,7 @@
 #![warn(rust_2018_idioms)]
 #![warn(missing_debug_implementations)]
 
+pub mod cql;
 pub mod directives;
 pub mod esdsl;
 pub mod mongo;
@@ -95,6 +96,7 @@ pub fn language_for(id: LanguageId) -> &'static dyn Language {
         LanguageId::MongoShell => &mongo::MONGO,
         LanguageId::RedisCli => &redis::REDIS,
         LanguageId::EsDsl => &esdsl::ES_DSL,
+        LanguageId::Cql => &cql::CQL,
         LanguageId::Cypher | LanguageId::PartiQl | LanguageId::Unclassified => &fallback::FALLBACK,
     }
 }
@@ -155,6 +157,7 @@ mod tests {
             LanguageId::EsDsl,
             LanguageId::Cypher,
             LanguageId::PartiQl,
+            LanguageId::Cql,
             LanguageId::Unclassified,
         ];
         for id in ids {

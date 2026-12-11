@@ -5,6 +5,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
 use serde_json::{json, Value as Json};
 
 const SERVER_CANCEL: u32 = 1 << 4;
@@ -128,6 +130,7 @@ impl Fake {
             "wrong-language" => (json!({ "Sql": "Postgres" }), SERVER_CANCEL),
             "widen-caps" => (json!("Unclassified"), SERVER_CANCEL | 1),
             m if m.starts_with("clickhouse") => (json!({ "Sql": "Clickhouse" }), SERVER_CANCEL),
+            m if m.starts_with("cql") => (json!("Cql"), 0),
             _ => (json!("Unclassified"), SERVER_CANCEL),
         };
         self.ok(
@@ -255,6 +258,7 @@ impl Fake {
             drop(state);
             return self.err(id, "query", "no such cursor");
         };
+        let mut resume = Json::Null;
         let rows: Vec<Json> = match kind {
             Kind::Stream {
                 left,
@@ -273,6 +277,9 @@ impl Fake {
                 }
                 let n = max_rows.min(*left);
                 *left -= n;
+                if *left > 0 {
+                    resume = json!(B64.encode(format!("left={left}")));
+                }
                 (0..n).map(|i| json!([i, format!("row {i}")])).collect()
             }
             Kind::Types => {
@@ -306,6 +313,6 @@ impl Fake {
             }
         };
         drop(state);
-        self.ok(id, json!({ "batch": { "rows": rows } }));
+        self.ok(id, json!({ "batch": { "rows": rows }, "resume": resume }));
     }
 }

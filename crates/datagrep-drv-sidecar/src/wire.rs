@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value as Json};
 
 use datagrep_api::catalog::{ObjectDetail, ObjectKind, ObjectNode};
 use datagrep_api::config::ConfigValue;
-use datagrep_api::driver::{Enforcement, ServerInfo};
+use datagrep_api::driver::{Enforcement, ResumeToken, ServerInfo};
 use datagrep_api::error::DbError;
 use datagrep_api::shape::{FieldDef, FieldFlags, LogicalType, ObjectPath, RowSchema, Shape};
 use datagrep_api::value::{Document, Geometry, TzSpec, Value};
@@ -177,6 +177,20 @@ impl WireShape {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct FetchReply {
     pub batch: Option<WireBatch>,
+    // Where a later run of the same statement picks up; engines without paging send none.
+    #[serde(default)]
+    pub resume: Option<Json>,
+}
+
+impl FetchReply {
+    pub fn resume_token(&self) -> Result<Option<ResumeToken>, String> {
+        match &self.resume {
+            None | Some(Json::Null) => Ok(None),
+            Some(cell) => bytes_of(cell)
+                .map(|b| Some(ResumeToken(b)))
+                .ok_or_else(|| format!("resume {cell} is not base64")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

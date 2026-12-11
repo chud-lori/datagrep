@@ -27,6 +27,7 @@ const (
 var (
 	LanguageUnclassified = json.RawMessage(`"Unclassified"`)
 	LanguageClickhouse   = json.RawMessage(`{"Sql":"Clickhouse"}`)
+	LanguageCql          = json.RawMessage(`"Cql"`)
 )
 
 // Request has no ID only for "cancel", which is never answered.
@@ -87,6 +88,8 @@ type ExecuteParams struct {
 	ReadOnlyAssert bool              `json:"read_only_assert"`
 	// The max_rows the parent's first fetch will ask for; 0 when it does not say.
 	FetchRows uint32 `json:"fetch_rows"`
+	// A FetchReply.Resume from an earlier run of the same text and params.
+	Resume []byte `json:"resume,omitempty"`
 }
 
 // ExecuteReply carries cursor 0 for an ack, which has no rows to fetch.
@@ -106,6 +109,8 @@ type FetchParams struct {
 // FetchReply's nil Batch is end of stream.
 type FetchReply struct {
 	Batch *Batch `json:"batch"`
+	// Base64 on the wire; running the statement again with it skips the rows already fetched.
+	Resume []byte `json:"resume,omitempty"`
 }
 
 type Batch struct {

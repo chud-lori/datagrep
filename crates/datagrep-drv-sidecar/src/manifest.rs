@@ -80,7 +80,31 @@ pub static CLICKHOUSE: EngineManifest = EngineManifest {
     browse: "-- @limit {limit}\nSELECT * FROM {object};",
 };
 
-pub static ENGINES: &[&EngineManifest] = &[&ORACLE, &CLICKHOUSE];
+pub static CASSANDRA: EngineManifest = EngineManifest {
+    id: "cassandra",
+    display_name: "Cassandra",
+    program: "datagrep-sidecar-cassandra",
+    url_schemes: &["cassandra"],
+    language: LanguageId::Cql,
+    // The native protocol has no cancel and no read-only session; both stay client-side.
+    flags: Caps::SCHEMA_DECLARED.union(Caps::POSITIONAL_PARAMS),
+    param_style: ParamStyle::QuestionMark,
+    identifier_quote: '"',
+    default_port: 9042,
+    // TLS shares the native port when the server's client encryption is on.
+    tls_port: Some(9042),
+    path_key: "database",
+    path_label: "Keyspace",
+    levels: &[
+        ("keyspace", ObjectKind::Database),
+        ("table", ObjectKind::Table),
+        ("column", ObjectKind::Column),
+    ],
+    env: &[],
+    browse: "SELECT * FROM {object} LIMIT {limit}",
+};
+
+pub static ENGINES: &[&EngineManifest] = &[&ORACLE, &CLICKHOUSE, &CASSANDRA];
 
 pub fn manifest(id: &str) -> Option<&'static EngineManifest> {
     ENGINES.iter().copied().find(|m| m.id == id)
