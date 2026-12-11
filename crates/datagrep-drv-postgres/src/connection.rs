@@ -13,6 +13,7 @@ use datagrep_api::request::{Mutation, MutationBatch, Op, Request};
 use datagrep_api::value::Value;
 use datagrep_api::SqlDialect;
 use datagrep_lang::sql::classifier;
+use datagrep_lang::StatementClass;
 
 use crate::actor::{self, ActorCmd, ExecOutcome};
 use crate::canceller::PgCanceller;
@@ -101,7 +102,10 @@ impl PgConnection {
         params: Vec<Value>,
     ) -> Result<Box<dyn Cursor>, DbError> {
         let mut session = self.pool.acquire().await?;
-        if classifier::changes_lexing(&text, SqlDialect::Postgres) {
+        // A routine or DO block can change the lexing settings out of the classifier's sight.
+        if classifier::changes_lexing(&text, SqlDialect::Postgres)
+            || classifier::classify(&text, SqlDialect::Postgres) != StatementClass::Read
+        {
             session.unpin_lexing();
         }
         let stmt = session.prepare(&text).await.map_err(map_pg_error)?;
@@ -261,8 +265,11 @@ impl Connection for PgConnection {
     }
 
     async fn begin(&self, opts: TxOpts) -> Result<Box<dyn Transaction>, DbError> {
+        let mut session = self.pool.acquire().await?;
+        // A statement inside the transaction may change the lexing settings; re-pin once it ends.
+        session.unpin_lexing();
         let cmd_tx = actor::spawn(
-            self.pool.acquire().await?.into_guard(),
+            session.into_guard(),
             opts.read_only || self.pool.read_only(),
             opts.isolation,
         );

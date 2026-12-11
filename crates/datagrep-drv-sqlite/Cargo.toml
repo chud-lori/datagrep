@@ -24,7 +24,6 @@ rusqlite = { version = "0.41", features = ["bundled", "column_decltype", "hooks"
 tokio = { version = "1", features = ["rt", "sync"] }
 
 thiserror = { workspace = true }
-tracing = "0.1"
 
 # Required to implement datagrep-api's #[async_trait] traits (datagrep-api does not
 # re-export the macro) and to build Value::Bytes from BLOB columns.
