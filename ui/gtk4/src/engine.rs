@@ -1,9 +1,45 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use adw::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{gdk, gio, glib};
+use serde::Deserialize;
+
+/// One entry of `datagrep_engines_json`: what the connection dialog offers.
+#[derive(Debug, Deserialize)]
+pub struct Engine {
+    pub id: String,
+    pub display_name: String,
+    pub scheme: String,
+    pub aliases: Vec<String>,
+    pub tls_scheme: Option<String>,
+    pub default_port: Option<u16>,
+    pub file_based: bool,
+    pub database_label: String,
+}
+
+/// The engines this build can open, in picker order, read once from the core.
+pub fn engines() -> &'static [Engine] {
+    static ENGINES: OnceLock<Vec<Engine>> = OnceLock::new();
+    ENGINES.get_or_init(|| {
+        crate::ffi::engines_json()
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    })
+}
+
+pub fn engine_by_id(id: &str) -> Option<&'static Engine> {
+    let key = engine_key(id);
+    engines().iter().find(|e| engine_key(&e.id) == key)
+}
+
+// Folded spelling for known engines, the lowercased id for the rest.
+fn engine_key(id: &str) -> String {
+    canonical_driver_id(id).map_or_else(|| id.to_lowercase(), str::to_owned)
+}
 
 struct Art {
     svg: &'static str,
@@ -56,15 +92,7 @@ pub fn canonical_driver_id(id: &str) -> Option<&'static str> {
 }
 
 pub fn display_name(driver_id: &str) -> String {
-    match canonical_driver_id(driver_id) {
-        Some("postgres") => "PostgreSQL".into(),
-        Some("mysql") => "MySQL".into(),
-        Some("sqlite") => "SQLite".into(),
-        Some("redis") => "Redis".into(),
-        Some("mongo") => "MongoDB".into(),
-        Some("elasticsearch") => "Elasticsearch".into(),
-        _ => driver_id.into(),
-    }
+    engine_by_id(driver_id).map_or_else(|| driver_id.into(), |e| e.display_name.clone())
 }
 
 // The Qt magnifier and cylinder, on the same 16-grid proportions, as SVG source.
@@ -250,6 +278,32 @@ mod tests {
     fn display_name_falls_back_to_the_stored_id() {
         assert_eq!(display_name("postgresql"), "PostgreSQL");
         assert_eq!(display_name("db2"), "db2");
+        assert_eq!(display_name("clickhouse"), "ClickHouse");
+    }
+
+    #[test]
+    fn the_engine_list_comes_from_the_core() {
+        let ids: Vec<&str> = engines().iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            &ids[..6],
+            [
+                "postgres",
+                "mysql",
+                "sqlite",
+                "redis",
+                "mongodb",
+                "elasticsearch"
+            ]
+        );
+        assert!(ids.contains(&"clickhouse"), "{ids:?}");
+        assert_eq!(
+            engine_by_id("mongo").map(|e| e.id.as_str()),
+            Some("mongodb")
+        );
+        assert_eq!(
+            engine_by_id("ClickHouse").map(|e| e.default_port),
+            Some(Some(9000))
+        );
     }
 
     #[test]

@@ -5,82 +5,9 @@ use adw::subclass::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{json, Value};
 
-use crate::engine;
+use crate::engine::{self, engine_by_id, engines, Engine};
 use crate::ffi::Core;
 use crate::model::SafetyLevel;
-
-struct Engine {
-    id: &'static str,
-    scheme: &'static str,
-    aliases: &'static [&'static str],
-    tls_scheme: Option<&'static str>,
-    default_port: Option<u16>,
-    file_based: bool,
-    database_label: &'static str,
-}
-
-// Kept in step with datagrep-ffi/src/drivers.rs: an engine the build cannot route would fail on Add.
-const ENGINES: [Engine; 6] = [
-    Engine {
-        id: "postgres",
-        scheme: "postgres://",
-        aliases: &["postgresql://"],
-        tls_scheme: None,
-        default_port: Some(5432),
-        file_based: false,
-        database_label: "Database",
-    },
-    Engine {
-        id: "mysql",
-        scheme: "mysql://",
-        aliases: &["mariadb://"],
-        tls_scheme: None,
-        default_port: Some(3306),
-        file_based: false,
-        database_label: "Database",
-    },
-    Engine {
-        id: "sqlite",
-        scheme: "sqlite://",
-        aliases: &[],
-        tls_scheme: None,
-        default_port: None,
-        file_based: true,
-        database_label: "File",
-    },
-    Engine {
-        id: "redis",
-        scheme: "redis://",
-        aliases: &["rediss://"],
-        tls_scheme: None,
-        default_port: Some(6379),
-        file_based: false,
-        database_label: "Database index",
-    },
-    Engine {
-        id: "mongo",
-        scheme: "mongodb://",
-        aliases: &["mongodb+srv://"],
-        tls_scheme: None,
-        default_port: Some(27017),
-        file_based: false,
-        database_label: "Database",
-    },
-    Engine {
-        id: "elasticsearch",
-        scheme: "http://",
-        aliases: &["elasticsearch://"],
-        tls_scheme: Some("https://"),
-        default_port: Some(9200),
-        file_based: false,
-        database_label: "Default index",
-    },
-];
-
-fn engine_by_id(id: &str) -> Option<&'static Engine> {
-    let key = engine::canonical_driver_id(id)?;
-    ENGINES.iter().find(|e| e.id == key)
-}
 
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Fields {
@@ -149,9 +76,9 @@ fn build_url(f: &Fields, include_password: bool) -> String {
     if host.is_empty() {
         return String::new();
     }
-    let mut out = match e.tls_scheme {
-        Some(tls) if f.tls => tls.to_string(),
-        _ => e.scheme.to_string(),
+    let mut out = match &e.tls_scheme {
+        Some(tls) if f.tls => tls.clone(),
+        _ => e.scheme.clone(),
     };
     let user = f.username.trim();
     if !user.is_empty() {
@@ -203,10 +130,10 @@ fn parse_url(url: &str) -> Fields {
     }
 
     let mut engine: Option<&Engine> = None;
-    'outer: for e in &ENGINES {
-        let mut schemes = vec![e.scheme];
-        schemes.extend(e.aliases);
-        if let Some(tls) = e.tls_scheme {
+    'outer: for e in engines() {
+        let mut schemes = vec![&e.scheme];
+        schemes.extend(&e.aliases);
+        if let Some(tls) = &e.tls_scheme {
             schemes.push(tls);
         }
         for scheme in schemes {
@@ -219,13 +146,13 @@ fn parse_url(url: &str) -> Fields {
     let Some(engine) = engine else {
         return f;
     };
-    f.engine_id = engine.id.to_string();
+    f.engine_id = engine.id.clone();
 
     let Some(scheme_end) = trimmed.find("://") else {
         return f;
     };
     let scheme = format!("{}://", trimmed[..scheme_end].to_lowercase());
-    f.tls = engine.tls_scheme == Some(scheme.as_str());
+    f.tls = engine.tls_scheme.as_deref() == Some(scheme.as_str());
     let mut rest = &trimmed[scheme_end + 3..];
 
     if engine.file_based {
@@ -284,7 +211,7 @@ fn fields_from_config(driver: &str, config: &Value) -> Fields {
     let Some(e) = engine_by_id(driver) else {
         return f;
     };
-    f.engine_id = e.id.to_string();
+    f.engine_id = e.id.clone();
     if e.file_based {
         f.file_path = config_str(config, "path");
         return f;
@@ -485,9 +412,8 @@ impl ConnectionDialog {
 
         let engine_row = adw::ComboRow::new();
         engine_row.set_title("Engine");
-        let labels: Vec<String> = ENGINES.iter().map(|e| engine::display_name(e.id)).collect();
-        let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        engine_row.set_model(Some(&gtk::StringList::new(&label_refs)));
+        let labels: Vec<&str> = engines().iter().map(|e| e.display_name.as_str()).collect();
+        engine_row.set_model(Some(&gtk::StringList::new(&labels)));
         engine_row.set_factory(Some(&engine_factory()));
         connection_group.add(&engine_row);
 
@@ -769,7 +695,7 @@ impl ConnectionDialog {
 
     fn current_engine(&self) -> &'static Engine {
         let idx = self.widgets().engine_row.selected() as usize;
-        &ENGINES[idx.min(ENGINES.len() - 1)]
+        &engines()[idx.min(engines().len() - 1)]
     }
 
     fn reshape_for_engine(&self) {
@@ -782,7 +708,7 @@ impl ConnectionDialog {
         w.ssh_group.set_visible(!file);
         w.file_row.set_visible(file);
         w.database_row.set_visible(!file);
-        w.database_row.set_title(e.database_label);
+        w.database_row.set_title(&e.database_label);
         w.tls_row.set_visible(e.tls_scheme.is_some());
         if e.tls_scheme.is_none() {
             w.tls_row.set_active(false);
@@ -1017,7 +943,7 @@ impl ConnectionDialog {
 
     fn apply_fields_to_ui(&self, f: &Fields) {
         let w = self.widgets();
-        if let Some(idx) = ENGINES.iter().position(|e| e.id == f.engine_id) {
+        if let Some(idx) = engines().iter().position(|e| e.id == f.engine_id) {
             w.engine_row.set_selected(idx as u32);
         }
         self.reshape_for_engine();
@@ -1483,14 +1409,14 @@ fn engine_factory() -> gtk::SignalListItemFactory {
     });
     factory.connect_bind(|_, item| {
         let item: &gtk::ListItem = item.downcast_ref().unwrap();
-        let Some(engine) = ENGINES.get(item.position() as usize) else {
+        let Some(engine) = engines().get(item.position() as usize) else {
             return;
         };
         let row: gtk::Box = item.child().and_downcast().unwrap();
         let image: gtk::Image = row.first_child().and_downcast().unwrap();
         let label: gtk::Label = row.last_child().and_downcast().unwrap();
-        image.set_paintable(Some(&engine::paintable(engine.id)));
-        label.set_text(&engine::display_name(engine.id));
+        image.set_paintable(Some(&engine::paintable(&engine.id)));
+        label.set_text(&engine.display_name);
     });
     factory
 }
@@ -1599,6 +1525,20 @@ mod tests {
         assert!(build_url(&f, true).starts_with("https://"));
         assert!(parse_url("https://es.internal:9200").tls);
         assert!(!parse_url("http://es.internal:9200").tls);
+    }
+
+    #[test]
+    fn a_sidecar_engine_builds_and_parses_like_a_native_one() {
+        let f = fields("clickhouse");
+        assert_eq!(
+            build_url(&f, false),
+            "clickhouse://svc@db.internal:9000/app"
+        );
+        let parsed = parse_url("clickhouse://svc@db.internal:9440/app?secure=true");
+        assert_eq!(parsed.engine_id, "clickhouse");
+        assert_eq!(parsed.port, "9440");
+        assert_eq!(parsed.extras, "secure=true");
+        assert!(!parsed.tls);
     }
 
     #[test]

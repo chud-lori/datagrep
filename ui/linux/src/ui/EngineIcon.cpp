@@ -1,9 +1,14 @@
 #include "EngineIcon.hpp"
 
+#include "ffi/DatagrepFfi.hpp"
+
 #include <QFile>
 #include <QGuiApplication>
 #include <QHash>
 #include <QIconEngine>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
@@ -212,17 +217,48 @@ QString canonicalDriverId(const QString& id) {
     return s;
 }
 
-QString engineDisplayName(const QString& driverId) {
-    const QString key = canonicalDriverId(driverId);
-    if (key == QStringLiteral("postgres")) return QStringLiteral("PostgreSQL");
-    if (key == QStringLiteral("mysql")) return QStringLiteral("MySQL");
-    if (key == QStringLiteral("sqlite")) return QStringLiteral("SQLite");
-    if (key == QStringLiteral("redis")) return QStringLiteral("Redis");
-    if (key == QStringLiteral("mongo")) return QStringLiteral("MongoDB");
-    if (key == QStringLiteral("elasticsearch")) {
-        return QStringLiteral("Elasticsearch");
+const QList<Engine>& engines() {
+    static const QList<Engine> list = [] {
+        QList<Engine> out;
+        const QJsonArray rows =
+            QJsonDocument::fromJson(QByteArray::fromStdString(enginesJson())).array();
+        for (const QJsonValue& v : rows) {
+            const QJsonObject o = v.toObject();
+            QStringList aliases;
+            for (const QJsonValue& a : o.value(QStringLiteral("aliases")).toArray()) {
+                aliases.append(a.toString());
+            }
+            out.append(Engine{
+                o.value(QStringLiteral("id")).toString(),
+                o.value(QStringLiteral("display_name")).toString(),
+                o.value(QStringLiteral("scheme")).toString(),
+                aliases,
+                o.value(QStringLiteral("tls_scheme")).toString(),
+                o.value(QStringLiteral("default_port")).toInt(-1),
+                o.value(QStringLiteral("file_based")).toBool(),
+                o.value(QStringLiteral("database_label")).toString(),
+                o.value(QStringLiteral("database_placeholder")).toString(),
+            });
+        }
+        return out;
+    }();
+    return list;
+}
+
+const Engine* engineById(const QString& id) {
+    // Folds stored spellings like "postgresql" or "mongo" onto the listed id.
+    const QString key = canonicalDriverId(id);
+    for (const Engine& e : engines()) {
+        if (canonicalDriverId(e.id) == key) {
+            return &e;
+        }
     }
-    return driverId;
+    return nullptr;
+}
+
+QString engineDisplayName(const QString& driverId) {
+    const Engine* e = engineById(driverId);
+    return e != nullptr ? e->displayName : driverId;
 }
 
 QIcon engineIcon(const QString& driverId, const QColor& marker) {

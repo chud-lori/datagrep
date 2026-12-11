@@ -368,7 +368,11 @@ struct EnginePicker: View {
     @ObservedObject var form: ConnectionForm
 
     var body: some View {
-        HStack(spacing: 6) {
+        // Six to a row, so more engines wrap instead of widening the sheet.
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.fixed(74), spacing: 6), count: 6),
+            alignment: .leading, spacing: 6
+        ) {
             ForEach(ConnectionEngines.all) { e in
                 let selected = EngineStyle.canonicalID(form.engineID) == EngineStyle.canonicalID(e.id)
                 Button {
@@ -376,7 +380,7 @@ struct EnginePicker: View {
                 } label: {
                     VStack(spacing: 4) {
                         EngineIcon(e.id, size: 20)
-                        Text(EngineStyle.displayName(for: e.id))
+                        Text(e.displayName)
                             .font(.system(size: 9))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

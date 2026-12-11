@@ -7,6 +7,8 @@
 #include <QString>
 #include <QStringList>
 
+#include "ui/EngineIcon.hpp"
+
 namespace dg {
 class Core;
 }
@@ -45,17 +47,7 @@ private slots:
     void onAccept();
 
 private:
-    // One engine as the form describes it; kept in step with the driver registry.
-    struct Engine {
-        QString id;
-        QString scheme;       // canonical scheme, e.g. "postgres://"
-        QStringList aliases;  // other spellings a pasted URL may use
-        QString tlsScheme;    // scheme when TLS is on, or empty
-        int defaultPort;      // -1 for none
-        bool fileBased;
-        QString databaseLabel;
-        QString databasePlaceholder;
-    };
+    using Engine = dg::Engine;
 
     // The structured connection; the URL and these fields are one value, two renderings.
     struct Fields {

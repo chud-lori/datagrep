@@ -100,15 +100,7 @@ public enum EngineStyle {
     }
 
     public static func displayName(for driverID: String) -> String {
-        switch normalise(driverID) {
-        case "postgres": return "PostgreSQL"
-        case "mysql": return "MySQL"
-        case "sqlite": return "SQLite"
-        case "redis": return "Redis"
-        case "mongo": return "MongoDB"
-        case "elasticsearch": return "Elasticsearch"
-        default: return driverID
-        }
+        ConnectionEngines.engine(id: driverID)?.displayName ?? driverID
     }
 
     /// True when `SELECT * FROM (<query>) ORDER BY …` is a legal thing to send.

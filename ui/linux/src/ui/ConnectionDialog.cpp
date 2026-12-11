@@ -37,35 +37,7 @@ QString percentDecode(const QString& s) {
 }  // namespace
 
 const ConnectionDialog::Engine* ConnectionDialog::engineById(const QString& id) const {
-    // Keep in step with crates/datagrep-ffi/src/drivers.rs, or Add fails for an offered engine.
-    static const Engine engines[] = {
-        {QStringLiteral("postgres"), QStringLiteral("postgres://"),
-         {QStringLiteral("postgresql://")}, QString(), 5432, false,
-         QStringLiteral("Database"), QStringLiteral("mydb")},
-        {QStringLiteral("mysql"), QStringLiteral("mysql://"),
-         {QStringLiteral("mariadb://")}, QString(), 3306, false,
-         QStringLiteral("Database"), QStringLiteral("mydb")},
-        {QStringLiteral("sqlite"), QStringLiteral("sqlite://"), {}, QString(), -1,
-         true, QStringLiteral("File"), QStringLiteral("/home/me/data.db")},
-        {QStringLiteral("redis"), QStringLiteral("redis://"),
-         {QStringLiteral("rediss://")}, QString(), 6379, false,
-         QStringLiteral("Database index"), QStringLiteral("0")},
-        {QStringLiteral("mongo"), QStringLiteral("mongodb://"),
-         {QStringLiteral("mongodb+srv://")}, QString(), 27017, false,
-         QStringLiteral("Database"), QStringLiteral("mydb")},
-        {QStringLiteral("elasticsearch"), QStringLiteral("http://"),
-         {QStringLiteral("elasticsearch://")}, QStringLiteral("https://"), 9200,
-         false, QStringLiteral("Default index"), QStringLiteral("optional")},
-    };
-
-    // Folds stored spellings like "postgresql" or "mongodb" onto the engine id.
-    const QString key = dg::canonicalDriverId(id);
-    for (const Engine& e : engines) {
-        if (e.id == key) {
-            return &e;
-        }
-    }
-    return nullptr;
+    return dg::engineById(id);
 }
 
 const ConnectionDialog::Engine* ConnectionDialog::currentEngine() const {
@@ -142,23 +114,15 @@ ConnectionDialog::Fields ConnectionDialog::parseUrl(const QString& url) const {
     }
 
     const Engine* engine = nullptr;
-    const QString ids[] = {
-        QStringLiteral("postgres"),      QStringLiteral("mysql"),
-        QStringLiteral("sqlite"),        QStringLiteral("redis"),
-        QStringLiteral("mongo"),         QStringLiteral("elasticsearch")};
-    for (const QString& id : ids) {
-        const Engine* e = engineById(id);
-        if (e == nullptr) {
-            continue;
-        }
-        QStringList schemes = e->aliases;
-        schemes.prepend(e->scheme);
-        if (!e->tlsScheme.isEmpty()) {
-            schemes.append(e->tlsScheme);
+    for (const Engine& e : dg::engines()) {
+        QStringList schemes = e.aliases;
+        schemes.prepend(e.scheme);
+        if (!e.tlsScheme.isEmpty()) {
+            schemes.append(e.tlsScheme);
         }
         for (const QString& sc : schemes) {
             if (lower.startsWith(sc)) {
-                engine = e;
+                engine = &e;
                 break;
             }
         }
@@ -328,12 +292,8 @@ void ConnectionDialog::buildUi() {
     outer->setSpacing(10);
 
     engineBox_ = new QComboBox(this);
-    const QString ids[] = {
-        QStringLiteral("postgres"),      QStringLiteral("mysql"),
-        QStringLiteral("sqlite"),        QStringLiteral("redis"),
-        QStringLiteral("mongo"),         QStringLiteral("elasticsearch")};
-    for (const QString& id : ids) {
-        engineBox_->addItem(dg::engineIcon(id), dg::engineDisplayName(id), id);
+    for (const dg::Engine& e : dg::engines()) {
+        engineBox_->addItem(dg::engineIcon(e.id), e.displayName, e.id);
     }
     connect(engineBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &ConnectionDialog::onEngineChanged);
