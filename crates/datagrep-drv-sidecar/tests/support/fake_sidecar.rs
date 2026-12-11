@@ -174,42 +174,47 @@ impl Fake {
         let mut words = text.split_whitespace();
         let verb = words.next().unwrap_or("");
         let arg: Option<u64> = words.next().and_then(|w| w.parse().ok());
-        let kind = match verb {
-            "stream" => Kind::Stream {
-                left: arg.unwrap_or(0),
-                fetches: 0,
-                crash_at: None,
-            },
-            "crash-after" => Kind::Stream {
-                left: u64::MAX,
-                fetches: 0,
-                crash_at: Some(arg.unwrap_or(1) as u32),
-            },
-            "types" => Kind::Types,
-            "hang" => Kind::Hang,
-            "deaf" => Kind::Deaf,
-            "flood" => Kind::Flood,
-            "ack" => {
-                return self.ok(
+        let kind =
+            match verb {
+                "stream" => Kind::Stream {
+                    left: arg.unwrap_or(0),
+                    fetches: 0,
+                    crash_at: None,
+                },
+                "crash-after" => Kind::Stream {
+                    left: u64::MAX,
+                    fetches: 0,
+                    crash_at: Some(arg.unwrap_or(1) as u32),
+                },
+                "types" => Kind::Types,
+                "hang" => Kind::Hang,
+                "deaf" => Kind::Deaf,
+                "flood" => Kind::Flood,
+                "ack" => {
+                    return self.ok(
+                        id,
+                        json!({ "cursor": 0, "shape": { "kind": "ack", "affected": 3 } }),
+                    )
+                }
+                "fetch-rows" => return self.ok(
                     id,
-                    json!({ "cursor": 0, "shape": { "kind": "ack", "affected": 3 } }),
-                )
-            }
-            "boom" => return self.err(id, "query", "ORA-00942: table or view does not exist"),
-            "panic" => return self.err(id, "panic", "nil pointer dereference"),
-            "safety" => return self.err(id, "safety", "granted"),
-            "oversized" => return self.raw(b"", 1 << 30),
-            "garbage" => return self.raw(b"not json", 8),
-            "unsolicited" => return self.ok(&json!(999_999), json!({})),
-            "abort" => std::process::abort(),
-            "leak" => {
-                let password = self.state.lock().unwrap().password.clone();
-                eprintln!("driver: dialing fake://scott:{password}@db");
-                std::process::exit(3);
-            }
-            "sleep" => return thread::sleep(Duration::from_secs(3600)),
-            other => return self.err(id, "query", &format!("unknown statement {other:?}")),
-        };
+                    json!({ "cursor": 0, "shape": { "kind": "ack", "affected": p["fetch_rows"] } }),
+                ),
+                "boom" => return self.err(id, "query", "ORA-00942: table or view does not exist"),
+                "panic" => return self.err(id, "panic", "nil pointer dereference"),
+                "safety" => return self.err(id, "safety", "granted"),
+                "oversized" => return self.raw(b"", 1 << 30),
+                "garbage" => return self.raw(b"not json", 8),
+                "unsolicited" => return self.ok(&json!(999_999), json!({})),
+                "abort" => std::process::abort(),
+                "leak" => {
+                    let password = self.state.lock().unwrap().password.clone();
+                    eprintln!("driver: dialing fake://scott:{password}@db");
+                    std::process::exit(3);
+                }
+                "sleep" => return thread::sleep(Duration::from_secs(3600)),
+                other => return self.err(id, "query", &format!("unknown statement {other:?}")),
+            };
         let fields = match kind {
             Kind::Types => json!([
                 { "name": "b", "logical": "Bool" },

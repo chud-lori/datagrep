@@ -27,6 +27,7 @@ static FAKE: EngineManifest = EngineManifest {
     path_label: "Database",
     levels: &[("schema", ObjectKind::Schema), ("table", ObjectKind::Table)],
     env: &[],
+    browse: "",
 };
 
 const PASSWORD: &str = "hunter2-sidecar-test";
@@ -160,6 +161,23 @@ async fn an_ack_has_no_rows_and_needs_no_close() {
     ));
     assert!(cursor.next_batch(hint(10)).await.unwrap().is_none());
     cursor.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn execute_tells_the_sidecar_the_first_fetch_size() {
+    let conn = connect(&driver("ok")).await;
+    let cursor = conn.execute(Request::native("fetch-rows")).await.unwrap();
+    assert!(
+        matches!(
+            cursor.shape(),
+            Shape::Ack {
+                affected: Some(500),
+                ..
+            }
+        ),
+        "{:?}",
+        cursor.shape()
+    );
 }
 
 #[tokio::test]
@@ -406,8 +424,55 @@ async fn a_sidecar_that_never_says_hello_times_out() {
 }
 
 #[tokio::test]
-async fn one_process_per_profile_and_it_exits_with_its_last_connection() {
+async fn three_crashes_in_a_minute_make_connect_fail_fast() {
     let d = driver("ok");
+    for _ in 0..3 {
+        let conn = connect(&d).await;
+        let err = within(
+            Duration::from_secs(5),
+            conn.execute(Request::native("abort")),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_protocol(err);
+    }
+    let started = Instant::now();
+    let err = d
+        .connect(&config(PASSWORD), ConnectCtx::default())
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&err, DbError::Connect(m) if m.contains("keeps crashing")),
+        "{err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "it spawned again"
+    );
+    within(
+        Duration::from_secs(10),
+        d.connect(&config("another-password"), ConnectCtx::default()),
+    )
+    .await
+    .expect("another profile still connects");
+}
+
+#[tokio::test]
+async fn closing_connections_is_not_a_crash() {
+    let d = driver("ok").with_linger(Duration::ZERO);
+    for _ in 0..4 {
+        let conn = connect(&d).await;
+        conn.close().await.unwrap();
+        drop(conn);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn one_process_per_profile_and_it_exits_with_its_last_connection() {
+    let d = driver("ok").with_linger(Duration::from_millis(500));
     let a = connect(&d).await;
     let b = connect(&d).await;
     let pid = detail(&*a, "pid").to_string();
@@ -425,11 +490,20 @@ async fn one_process_per_profile_and_it_exits_with_its_last_connection() {
         "another profile, another process"
     );
 
-    let pid: i32 = pid.parse().unwrap();
     a.close().await.unwrap();
     drop(a);
     b.close().await.unwrap();
     drop(b);
+    let again = connect(&d).await;
+    assert_eq!(
+        detail(&*again, "pid"),
+        pid,
+        "a reconnect inside the linger reuses it"
+    );
+    again.close().await.unwrap();
+    drop(again);
+
+    let pid: i32 = pid.parse().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     // SAFETY: signal 0 only probes whether the pid exists.
     while unsafe { libc::kill(pid, 0) } == 0 {

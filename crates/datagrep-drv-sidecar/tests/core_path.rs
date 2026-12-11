@@ -25,6 +25,7 @@ static FAKE: EngineManifest = EngineManifest {
     path_label: "Database",
     levels: &[("table", ObjectKind::Table)],
     env: &[],
+    browse: "",
 };
 
 // The fake's handshake declares ClickHouse in any mode named `clickhouse...`.
@@ -43,6 +44,7 @@ static FAKE_CLICKHOUSE: EngineManifest = EngineManifest {
     path_label: "Database",
     levels: &[("table", ObjectKind::Table)],
     env: &[],
+    browse: "",
 };
 
 async fn core_with(mode: &'static str, safety: SafetyLevel) -> (CoreApi, ProfileId) {

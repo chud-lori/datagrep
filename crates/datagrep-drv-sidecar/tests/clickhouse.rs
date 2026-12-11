@@ -197,6 +197,16 @@ async fn a_read_of_another_database_is_gated_and_the_server_never_sees_it() {
     rows(&core, admin, &format!("DROP TABLE default.{other}")).await;
 }
 
+#[tokio::test]
+async fn the_server_block_size_follows_the_first_fetch_size() {
+    let Some(spec) = server() else { return };
+    let core = core();
+    let id = profile(&core, &spec, SafetyLevel::Silent).await;
+    let got = rows(&core, id, "SELECT toString(getSetting('max_block_size'))").await;
+    // The first fetch asks for 500 rows, which is below the one-granule floor.
+    assert_eq!(got, [[Value::Str(Arc::from("8192"))]]);
+}
+
 // The core's result store caps what it keeps, so this counts straight off the gated lease.
 #[tokio::test]
 async fn a_million_rows_stream_through_the_gated_lease() {

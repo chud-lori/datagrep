@@ -93,7 +93,16 @@ pub fn browse_statement(
              read different shapes, so type the one this key needs"
                 .to_string(),
         ),
-        other => Err(format!("`{other}` has no browse statement")),
+        other => match datagrep_drv_sidecar::manifest(other) {
+            Some(engine) => {
+                let levels = engine.table_levels();
+                if path.len() != levels.len() {
+                    return Err(shape(driver_id, &format!("[{}]", levels.join(", ")), path));
+                }
+                Ok(engine.browse_statement(path, BROWSE_LIMIT))
+            }
+            None => Err(format!("`{other}` has no browse statement")),
+        },
     }
 }
 
@@ -239,6 +248,28 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_engines_browse_from_their_manifest() {
+        assert_eq!(
+            browse_statement("clickhouse", &path(&["logs", "events"]), Some("logs")).unwrap(),
+            "-- @limit 500\nSELECT * FROM `logs`.`events`;"
+        );
+        assert_eq!(
+            browse_statement("clickhouse", &path(&["db", "we`ird\\"]), None).unwrap(),
+            "-- @limit 500\nSELECT * FROM `db`.`we``ird\\\\`;"
+        );
+        assert_eq!(
+            browse_statement("oracle", &path(&["HR", "EMP"]), None).unwrap(),
+            "SELECT * FROM \"HR\".\"EMP\" WHERE ROWNUM <= 500"
+        );
+        assert_eq!(
+            browse_statement("oracle", &path(&["HR", "{limit}"]), None).unwrap(),
+            "SELECT * FROM \"HR\".\"{limit}\" WHERE ROWNUM <= 500"
+        );
+        let err = browse_statement("clickhouse", &path(&["db"]), None).unwrap_err();
+        assert!(err.contains("[database, table]"), "{err}");
+    }
+
+    #[test]
     fn redis_and_unknown_drivers_refuse_rather_than_guess() {
         assert!(browse_statement("redis", &path(&["0", "user:1"]), None).is_err());
         assert!(browse_statement("duckdb", &path(&["main", "t"]), None).is_err());
@@ -246,14 +277,7 @@ mod tests {
 
     #[test]
     fn every_driver_with_a_language_either_browses_or_says_why_not() {
-        for id in [
-            "sqlite",
-            "postgres",
-            "mysql",
-            "mongodb",
-            "elasticsearch",
-            "redis",
-        ] {
+        for id in crate::drivers::known_driver_ids() {
             assert!(
                 crate::query::language_for_driver(id).is_some(),
                 "{id} lost its language"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -38,6 +39,26 @@ func TestStatementRouting(t *testing.T) {
 		if got := returnsRows(in); got != want {
 			t.Errorf("%q: got %v, want %v", in, got, want)
 		}
+	}
+}
+
+func TestBlockSizeFollowsTheFetchHintAboveAGranule(t *testing.T) {
+	for _, c := range []struct {
+		conn      *chConn
+		p         wire.ExecuteParams
+		wantBlock any
+	}{
+		{&chConn{}, wire.ExecuteParams{FetchRows: 500}, uint32(minBlockRows)},
+		{&chConn{}, wire.ExecuteParams{FetchRows: 20000}, uint32(20000)},
+		{&chConn{}, wire.ExecuteParams{}, nil},
+		{&chConn{lockedSettings: true}, wire.ExecuteParams{FetchRows: 20000}, nil},
+	} {
+		if got := c.conn.settings(c.p)["max_block_size"]; got != c.wantBlock {
+			t.Errorf("%+v: max_block_size %v, want %v", c.p, got, c.wantBlock)
+		}
+	}
+	if got := (&chConn{}).settings(wire.ExecuteParams{ReadOnlyAssert: true})["readonly"]; got != 2 {
+		t.Errorf("readonly %v, want 2", got)
 	}
 }
 
@@ -271,6 +292,55 @@ func TestLiveCancelStopsTheServerQueryAndTheConnectionRecovers(t *testing.T) {
 	if err := c.Ping(context.Background()); err != nil {
 		t.Fatalf("connection unusable after cancel: %v", err)
 	}
+}
+
+func TestLiveBlockSizeReachesTheServer(t *testing.T) {
+	c := live(t)
+	for fetch, want := range map[uint32]string{20000: "20000", 500: "8192"} {
+		cur, _, err := c.Execute(context.Background(), wire.ExecuteParams{
+			Text: "SELECT toString(getSetting('max_block_size'))", FetchRows: fetch,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows := drain(t, cur); len(rows) != 1 || rows[0][0] != want {
+			t.Fatalf("fetch %d: got %v, want %s", fetch, rows, want)
+		}
+	}
+}
+
+// Needs a server user allowed to CREATE USER, as CI's is.
+func TestLiveAReadOnlyUserCanStillQuery(t *testing.T) {
+	admin := live(t)
+	spec := strings.Fields(os.Getenv("DATAGREP_CLICKHOUSE"))
+	user, password := fmt.Sprintf("dg_ro_%d", os.Getpid()), "ro-pass-91"
+	ctx := context.Background()
+	for _, stmt := range []string{
+		fmt.Sprintf("CREATE USER IF NOT EXISTS %s IDENTIFIED BY '%s' SETTINGS readonly = 1", user, password),
+		fmt.Sprintf("GRANT SELECT ON system.* TO %s", user),
+	} {
+		if _, _, err := admin.Execute(ctx, wire.ExecuteParams{Text: stmt}, nil); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	t.Cleanup(func() {
+		admin.Execute(ctx, wire.ExecuteParams{Text: "DROP USER IF EXISTS " + user}, nil)
+	})
+	host, portText, _ := net.SplitHostPort(spec[0])
+	port, _ := net.LookupPort("tcp", portText)
+	c, _, err := engine{}.Connect(ctx, wire.ConnectParams{
+		Config:  map[string]any{"host": host, "port": float64(port), "user": user},
+		Secrets: map[string]secret.Secret{"password": secret.New(password)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	cur, _, err := c.Execute(ctx, wire.ExecuteParams{Text: "SELECT 1", FetchRows: 500}, nil)
+	if err != nil {
+		t.Fatalf("a readonly=1 user could not query: %v", err)
+	}
+	drain(t, cur)
 }
 
 func TestLiveCatalog(t *testing.T) {

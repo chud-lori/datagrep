@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::{json, Map, Value as Json};
@@ -14,6 +15,7 @@ use datagrep_api::config::{
 use datagrep_api::driver::{ConnectCtx, Connection, Driver, DriverMeta};
 use datagrep_api::error::DbError;
 
+use crate::breaker::Breaker;
 use crate::connection::SidecarConnection;
 use crate::manifest::EngineManifest;
 use crate::process::{Process, Spawn};
@@ -25,7 +27,11 @@ pub struct SidecarDriver {
     hasher: std::collections::hash_map::RandomState,
     // One process per profile: keyed by a fingerprint of the resolved config, secret included.
     processes: tokio::sync::Mutex<HashMap<u64, Weak<Process>>>,
+    crashes: Arc<Breaker>,
+    linger: Duration,
 }
+
+const LINGER: Duration = Duration::from_secs(30);
 
 impl std::fmt::Debug for SidecarDriver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -42,7 +48,14 @@ impl SidecarDriver {
             command: None,
             hasher: Default::default(),
             processes: Default::default(),
+            crashes: Default::default(),
+            linger: LINGER,
         }
+    }
+
+    // How long a process outlives its last connection; tests shorten it.
+    pub fn with_linger(self, linger: Duration) -> Self {
+        Self { linger, ..self }
     }
 
     // Runs `program args..` instead of looking the engine binary up; tests point this at a fake.
@@ -84,6 +97,12 @@ impl SidecarDriver {
                 return Ok(process);
             }
         }
+        if self.crashes.is_open(fingerprint, Instant::now()) {
+            return Err(DbError::Connect(format!(
+                "the {} engine keeps crashing; see the log",
+                self.manifest.display_name
+            )));
+        }
         let (program, args) = self.command()?;
         let process = Process::spawn(Spawn {
             engine: self.manifest.id,
@@ -91,6 +110,8 @@ impl SidecarDriver {
             args,
             extra_env: self.manifest.env,
             secrets,
+            linger: self.linger,
+            crashes: Some((self.crashes.clone(), fingerprint)),
         })
         .await?;
         self.check_handshake(&process)?;
@@ -412,6 +433,14 @@ mod tests {
             .unwrap()
             .values
             .contains_key("tls"));
+    }
+
+    #[test]
+    fn a_process_lingers_thirty_seconds_by_default() {
+        assert_eq!(
+            SidecarDriver::new(&CLICKHOUSE).linger,
+            Duration::from_secs(30)
+        );
     }
 
     #[test]
