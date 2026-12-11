@@ -19,6 +19,7 @@ use crate::breaker::Breaker;
 use crate::connection::SidecarConnection;
 use crate::manifest::EngineManifest;
 use crate::process::{Process, Spawn};
+use crate::tunnel::{Dial, TUNNEL_KEY};
 use crate::wire::{config_json, ConnectReply};
 
 pub struct SidecarDriver {
@@ -89,6 +90,7 @@ impl SidecarDriver {
         &self,
         fingerprint: u64,
         secrets: Vec<String>,
+        tunnel: Option<Dial>,
     ) -> Result<Arc<Process>, DbError> {
         let mut processes = self.processes.lock().await;
         processes.retain(|_, weak| weak.strong_count() > 0);
@@ -112,6 +114,7 @@ impl SidecarDriver {
             secrets,
             linger: self.linger,
             crashes: Some((self.crashes.clone(), fingerprint)),
+            tunnel,
         })
         .await?;
         self.check_handshake(&process)?;
@@ -232,14 +235,28 @@ impl Driver for SidecarDriver {
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect();
 
-        let process = self
-            .process_for(self.fingerprint(&config, &secrets), secret_values)
-            .await?;
+        let fingerprint = self.fingerprint(&config, &secrets);
+        // A profile that asks for a tunnel gets it or no connection: never a direct dial.
+        let tunnel = match config.remove(TUNNEL_KEY) {
+            None => None,
+            Some(token) => Some(token.as_str().and_then(crate::tunnel::lookup).ok_or_else(
+                || {
+                    DbError::Connect(
+                        "the SSH tunnel for this connection is not open; reconnect the profile"
+                            .into(),
+                    )
+                },
+            )?),
+        };
+        let tunnelled = tunnel.is_some();
+
+        let process = self.process_for(fingerprint, secret_values, tunnel).await?;
         let conn = process.next_conn();
         let params = json!({
             "conn": conn,
             "config": config,
             "secrets": secrets,
+            "tunnel": tunnelled,
             "connect_timeout_ms": ctx.connect_timeout.map(|d| d.as_millis() as u64),
             "application_name": ctx.application_name.as_deref(),
         });

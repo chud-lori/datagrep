@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Value as Json};
 
 const SERVER_CANCEL: u32 = 1 << 4;
+const TRANSACTIONS: u32 = 1;
 
 enum Kind {
     Stream {
@@ -27,6 +28,7 @@ struct State {
     next_cursor: u64,
     cancels: HashMap<u64, u64>,
     password: String,
+    txlog: Vec<String>,
 }
 
 struct Fake {
@@ -117,6 +119,17 @@ impl Fake {
                     "fields": [{ "name": "ID", "logical": "Decimal", "native_type": "NUMBER" }],
                 }),
             ),
+            "begin" => {
+                self.state.lock().unwrap().txlog.push(format!(
+                    "begin read_only={} isolation={}",
+                    p["read_only"], p["isolation"]
+                ));
+                self.ok(id, json!({}));
+            }
+            m @ ("commit" | "rollback") => {
+                self.state.lock().unwrap().txlog.push(m.to_string());
+                self.ok(id, json!({}));
+            }
             "ping" | "disconnect" => self.ok(id, json!({})),
             other => self.err(id, "unsupported", other),
         }
@@ -128,6 +141,7 @@ impl Fake {
             "wrong-language" => (json!({ "Sql": "Postgres" }), SERVER_CANCEL),
             "widen-caps" => (json!("Unclassified"), SERVER_CANCEL | 1),
             m if m.starts_with("clickhouse") => (json!({ "Sql": "Clickhouse" }), SERVER_CANCEL),
+            "tx" => (json!("Unclassified"), SERVER_CANCEL | TRANSACTIONS),
             _ => (json!("Unclassified"), SERVER_CANCEL),
         };
         self.ok(
@@ -154,6 +168,17 @@ impl Fake {
         if in_argv || in_env {
             return self.err(id, "config", "the password is visible in argv or env");
         }
+        if p["config"].get("ssh_tunnel").is_some() {
+            return self.err(id, "config", "the tunnel token reached the sidecar");
+        }
+        let tunnel = if p["tunnel"] == json!(true) {
+            match dial_through_parent() {
+                Ok(echo) => echo,
+                Err(why) => return self.err(id, "connect", &why),
+            }
+        } else {
+            String::new()
+        };
         self.state.lock().unwrap().password = password.to_string();
         let env: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
         self.ok(
@@ -161,7 +186,11 @@ impl Fake {
             json!({ "server": {
                 "product": "fake",
                 "version": "0",
-                "details": [["env", env.join(",")], ["pid", std::process::id().to_string()]],
+                "details": [
+                    ["env", env.join(",")],
+                    ["pid", std::process::id().to_string()],
+                    ["tunnel", tunnel],
+                ],
             } }),
         );
     }
@@ -195,6 +224,13 @@ impl Fake {
                         id,
                         json!({ "cursor": 0, "shape": { "kind": "ack", "affected": 3 } }),
                     )
+                }
+                "txlog" => {
+                    let log = self.state.lock().unwrap().txlog.join("; ");
+                    return self.ok(
+                        id,
+                        json!({ "cursor": 0, "shape": { "kind": "ack", "message": log } }),
+                    );
                 }
                 "fetch-rows" => return self.ok(
                     id,
@@ -308,4 +344,62 @@ impl Fake {
         drop(state);
         self.ok(id, json!({ "batch": { "rows": rows } }));
     }
+}
+
+// Asks the parent for a tunnelled socket, then proves it reaches the far end with an echo.
+#[cfg(unix)]
+fn dial_through_parent() -> Result<String, String> {
+    use std::os::fd::{FromRawFd, RawFd};
+    use std::os::unix::net::UnixStream;
+
+    let fd: RawFd = std::env::var("DATAGREP_TUNNEL_FD")
+        .map_err(|_| "no tunnel control socket".to_string())?
+        .parse()
+        .map_err(|_| "bad DATAGREP_TUNNEL_FD".to_string())?;
+    // SAFETY: the parent passed this descriptor for this process's use; ManuallyDrop keeps it open.
+    let ctl = std::mem::ManuallyDrop::new(unsafe { UnixStream::from_raw_fd(fd) });
+    (&*ctl).write_all(b"d").map_err(|e| e.to_string())?;
+    let mut head = [0u8; 3 + 512];
+    let mut iov = libc::iovec {
+        iov_base: head.as_mut_ptr().cast(),
+        iov_len: head.len(),
+    };
+    let mut space = [0u64; 4];
+    // SAFETY: msghdr is plain data pointing at live buffers.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = space.as_mut_ptr().cast();
+    msg.msg_controllen = std::mem::size_of_val(&space) as _;
+    // SAFETY: recvmsg writes only inside the buffers above.
+    let n = unsafe { libc::recvmsg(fd, &mut msg, 0) };
+    if n < 3 {
+        return Err("the parent closed the tunnel control socket".into());
+    }
+    let len = u16::from_be_bytes([head[1], head[2]]) as usize;
+    if head[0] != 0 {
+        return Err(format!(
+            "tunnel: {}",
+            String::from_utf8_lossy(&head[3..3 + len])
+        ));
+    }
+    // SAFETY: the parent attached exactly one descriptor to a successful reply.
+    let mut passed = unsafe {
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        if cmsg.is_null() {
+            return Err("no socket came with the reply".into());
+        }
+        UnixStream::from_raw_fd(std::ptr::read_unaligned(
+            libc::CMSG_DATA(cmsg).cast::<RawFd>(),
+        ))
+    };
+    passed.write_all(b"ping").map_err(|e| e.to_string())?;
+    let mut echo = [0u8; 4];
+    passed.read_exact(&mut echo).map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&echo).into_owned())
+}
+
+#[cfg(not(unix))]
+fn dial_through_parent() -> Result<String, String> {
+    Err("no tunnels here".into())
 }

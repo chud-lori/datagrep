@@ -3,12 +3,16 @@ package rpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/chud-lori/datagrep/sidecar/common/frame"
+	"github.com/chud-lori/datagrep/sidecar/common/tunnel"
 	"github.com/chud-lori/datagrep/sidecar/common/wire"
 )
 
@@ -80,10 +84,14 @@ type peer struct {
 }
 
 func start(t *testing.T) *peer {
+	return startWith(t, testEngine{}, nil, nil)
+}
+
+func startWith(t *testing.T, engine Engine, dial *tunnel.Dialer, dialErr error) *peer {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	p := &peer{t: t, in: inW, out: outR, end: make(chan error, 1)}
-	go func() { p.end <- Serve(testEngine{}, inR, outW); outW.Close() }()
+	go func() { p.end <- serve(engine, inR, outW, dial, dialErr); outW.Close() }()
 	t.Cleanup(func() { inW.Close() })
 	return p
 }
@@ -231,5 +239,111 @@ func TestAnOversizedRequestStopsTheServer(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("server kept reading past an oversized header")
+	}
+}
+
+// txEngine tunnels and transacts, and records what reached it.
+type txEngine struct {
+	testEngine
+	log  chan string
+	dial chan bool
+}
+
+func (txEngine) Tunnels() {}
+
+func (e txEngine) Connect(_ context.Context, p wire.ConnectParams) (Conn, wire.Server, error) {
+	e.dial <- p.Dial != nil
+	return txConn{log: e.log}, wire.Server{Product: "test", Version: "1"}, nil
+}
+
+type txConn struct {
+	testConn
+	log chan string
+}
+
+func (c txConn) Begin(_ context.Context, p wire.BeginParams) error {
+	iso := "default"
+	if p.Isolation != nil {
+		iso = *p.Isolation
+	}
+	c.log <- fmt.Sprintf("begin read_only=%v isolation=%s", p.ReadOnly, iso)
+	return nil
+}
+func (c txConn) Commit(context.Context) error   { c.log <- "commit"; return nil }
+func (c txConn) Rollback(context.Context) error { c.log <- "rollback"; return nil }
+
+func newTx() txEngine { return txEngine{log: make(chan string, 8), dial: make(chan bool, 8)} }
+
+func TestBeginOnAnEngineWithoutTransactionsIsUnsupported(t *testing.T) {
+	p := start(t)
+	p.open()
+	for _, m := range []string{"begin", "commit", "rollback"} {
+		if r := p.call(m, map[string]any{"conn": 1}); !strings.Contains(string(r["err"]), `"kind":"unsupported","message":"transactions on test"`) {
+			t.Fatalf("%s: got %s", m, r["err"])
+		}
+	}
+}
+
+func TestTransactionMessagesReachTheConn(t *testing.T) {
+	e := newTx()
+	p := startWith(t, e, nil, nil)
+	p.open()
+	<-e.dial
+	for _, c := range []struct {
+		m      string
+		params map[string]any
+		want   string
+	}{
+		{"begin", map[string]any{"conn": 1, "read_only": true, "isolation": "serializable"}, "begin read_only=true isolation=serializable"},
+		{"commit", map[string]any{"conn": 1}, "commit"},
+		{"begin", map[string]any{"conn": 1, "read_only": false, "isolation": nil}, "begin read_only=false isolation=default"},
+		{"rollback", map[string]any{"conn": 1}, "rollback"},
+	} {
+		if r := p.call(c.m, c.params); r["err"] != nil {
+			t.Fatalf("%s: %s", c.m, r["err"])
+		}
+		if got := <-e.log; got != c.want {
+			t.Errorf("%s reached the conn as %q, want %q", c.m, got, c.want)
+		}
+	}
+}
+
+func tunnelConnect(p *peer) map[string]json.RawMessage {
+	if r := p.call("hello", wire.HelloParams{Protocol: [2]uint32{1, 1}}); r["err"] != nil {
+		p.t.Fatalf("hello: %s", r["err"])
+	}
+	return p.call("connect", map[string]any{"conn": 1, "config": map[string]any{}, "tunnel": true})
+}
+
+func TestATunnelledConnectNeverReachesAnEngineThatWouldDialDirectly(t *testing.T) {
+	r := tunnelConnect(startWith(t, testEngine{}, tunnel.New(&net.UnixConn{}), nil))
+	if !strings.Contains(string(r["err"]), "cannot connect through an SSH tunnel") {
+		t.Fatalf("got %s", r)
+	}
+}
+
+func TestATunnelledConnectWithoutAChannelFails(t *testing.T) {
+	for _, why := range []error{nil, errors.New("DATAGREP_TUNNEL_FD=\"x\" is not a descriptor")} {
+		e := newTx()
+		r := tunnelConnect(startWith(t, e, nil, why))
+		if !strings.Contains(string(r["err"]), `"connect"`) || !strings.Contains(string(r["err"]), "SSH tunnel unavailable") {
+			t.Fatalf("got %s", r)
+		}
+		select {
+		case <-e.dial:
+			t.Fatal("the engine was asked to connect")
+		default:
+		}
+	}
+}
+
+func TestATunnelledConnectHandsTheEngineTheDialer(t *testing.T) {
+	e := newTx()
+	r := tunnelConnect(startWith(t, e, tunnel.New(&net.UnixConn{}), nil))
+	if r["err"] != nil {
+		t.Fatalf("got %s", r["err"])
+	}
+	if !<-e.dial {
+		t.Fatal("the engine got no dialer")
 	}
 }

@@ -1,9 +1,10 @@
 // The same fixtures the Go conformance test encodes; here they are decoded.
 use serde_json::Value as Json;
 
+use datagrep_api::driver::IsolationLevel;
 use datagrep_api::shape::LogicalType;
 use datagrep_drv_sidecar::wire::{
-    decode_cell, ExecuteReply, FetchReply, HelloReply, Incoming, WireShape,
+    begin_params, decode_cell, ExecuteReply, FetchReply, HelloReply, Incoming, WireShape,
 };
 
 const CELLS: &str = include_str!("../../../sidecar/conformance/cells.json");
@@ -35,6 +36,12 @@ fn frames_parse_into_the_reply_types() {
     assert_eq!(hello.language, serde_json::json!("Unclassified"));
     assert_eq!(hello.caps, datagrep_drv_sidecar::ORACLE.flags.bits());
 
+    let trino: HelloReply = serde_json::from_value(get("hello_trino")).unwrap();
+    assert_eq!(trino.caps, datagrep_drv_sidecar::TRINO.flags.bits());
+    assert!(datagrep_drv_sidecar::TRINO
+        .flags
+        .contains(datagrep_api::caps::Caps::TRANSACTIONS));
+
     let table: ExecuteReply = serde_json::from_value(get("execute_table")).unwrap();
     assert!(matches!(table.shape, WireShape::Table { ref fields } if fields.len() == 2));
     let ack: ExecuteReply = serde_json::from_value(get("execute_ack")).unwrap();
@@ -58,4 +65,17 @@ fn frames_parse_into_the_reply_types() {
         db.to_string(),
         "query failed [ORA-00942]: table or view does not exist"
     );
+}
+
+#[test]
+fn begin_requests_match_the_fixtures() {
+    let frames: serde_json::Map<String, Json> = serde_json::from_str(FRAMES).unwrap();
+    for (name, read_only, isolation) in [
+        ("begin", true, Some(IsolationLevel::Serializable)),
+        ("begin_default", false, None),
+    ] {
+        let mut params = begin_params(read_only, isolation);
+        params["conn"] = 3.into();
+        assert_eq!(params, frames[name], "{name}");
+    }
 }

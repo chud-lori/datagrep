@@ -1020,6 +1020,7 @@ dependencies = [
  "bytes",
  "datagrep-api",
  "datagrep-core",
+ "datagrep-tunnel",
  "libc",
  "serde",
  "serde_json",

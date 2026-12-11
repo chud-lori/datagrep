@@ -125,6 +125,26 @@ jobs:
           echo "DATAGREP_CLICKHOUSE=127.0.0.1:9000 datagrep ${password}" >> "${GITHUB_ENV}"
           echo "DATAGREP_CLICKHOUSE_TLS=localhost:9440 datagrep ${password} ${tls}/ca.pem" >> "${GITHUB_ENV}"
 
+      # Reachable only through SSH as `clickhouse`; the tunnel test also proves a failed tunnel never dials directly.
+      - name: Start an SSH server in front of ClickHouse
+        run: |
+          ssh_password="$(openssl rand -hex 16)"
+          echo "::add-mask::${ssh_password}"
+          docker network create datagrep-ssh
+          docker network connect --alias clickhouse datagrep-ssh clickhouse
+          docker run -d --name sshd --network datagrep-ssh -p 2222:22 -e SSHPW="${ssh_password}" alpine:3.20 sh -c \
+            'apk add --no-cache openssh >/dev/null && ssh-keygen -A >/dev/null && adduser -D tunnel &&
+             echo "tunnel:${SSHPW}" | chpasswd &&
+             exec /usr/sbin/sshd -D -e -o AllowTcpForwarding=yes -o PasswordAuthentication=yes'
+          for _ in $(seq 60); do
+            if docker logs sshd 2>&1 | grep -q 'Server listening'; then
+              break
+            fi
+            sleep 1
+          done
+          echo "DATAGREP_SSH=127.0.0.1:2222 tunnel ${ssh_password}" >> "${GITHUB_ENV}"
+          echo "DATAGREP_CLICKHOUSE_BEHIND_SSH=clickhouse:9000 datagrep ${DATAGREP_CLICKHOUSE##* }" >> "${GITHUB_ENV}"
+
       - name: Build the sidecars
         run: |
           packaging/build-sidecars.sh linux/amd64
@@ -134,7 +154,7 @@ jobs:
         run: go -C sidecar test -race -count=1 ./engines/clickhouse/
 
       - name: Rust sidecar crate against ClickHouse
-        run: cargo test -p datagrep-drv-sidecar --test clickhouse --test clickhouse_crash -- --nocapture
+        run: cargo test -p datagrep-drv-sidecar --test clickhouse --test clickhouse_crash --test clickhouse_tunnel -- --nocapture
 
   trino-sidecar:
     name: Trino sidecar (docker)
@@ -188,7 +208,11 @@ jobs:
           http-server.authentication.allow-insecure-over-http=true
           internal-communication.shared-secret=$(openssl rand -hex 32)
           EOF
-          docker run -d --name trino -p 8080:8080 -p 8443:8443 \
+          # Memory takes writes only in autocommit; Hive on a file metastore takes them inside a transaction.
+          printf 'connector.name=hive\nhive.metastore=file\nhive.metastore.catalog.dir=local:///metastore\nfs.native-local.enabled=true\nlocal.location=/tmp/hive\n' \
+            > "${tls}/hive.properties"
+          docker run -d --name trino -p 8080:8080 -p 8443:8443 --tmpfs /tmp/hive:uid=1000 \
+            -v "${tls}/hive.properties:/etc/trino/catalog/hive.properties:ro" \
             -v "${tls}/server.pem:/etc/trino/tls/server.pem:ro" \
             -v "${tls}/config.properties:/etc/trino/config.properties:ro" \
             -v "${tls}/password-authenticator.properties:/etc/trino/password-authenticator.properties:ro" \
@@ -201,6 +225,7 @@ jobs:
             sleep 1
           done
           echo "DATAGREP_TRINO=127.0.0.1:8080 datagrep" >> "${GITHUB_ENV}"
+          echo "DATAGREP_TRINO_TX_CATALOG=hive" >> "${GITHUB_ENV}"
           echo "DATAGREP_TRINO_TLS=localhost:8443 datagrep ${password} ${tls}/ca.pem" >> "${GITHUB_ENV}"
 
       - name: Build the sidecars
@@ -212,7 +237,7 @@ jobs:
         run: go -C sidecar test -race -count=1 ./engines/trino/
 
       - name: Rust sidecar crate against Trino
-        run: cargo test -p datagrep-drv-sidecar --test trino -- --nocapture
+        run: cargo test -p datagrep-drv-sidecar --test trino --test trino_txn --test trino_crash -- --nocapture
 
   macos-app:
     name: swift build (macos-14)

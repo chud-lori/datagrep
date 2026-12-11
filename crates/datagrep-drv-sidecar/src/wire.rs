@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value as Json};
 
 use datagrep_api::catalog::{ObjectDetail, ObjectKind, ObjectNode};
 use datagrep_api::config::ConfigValue;
-use datagrep_api::driver::{Enforcement, ServerInfo};
+use datagrep_api::driver::{Enforcement, IsolationLevel, ServerInfo};
 use datagrep_api::error::DbError;
 use datagrep_api::shape::{FieldDef, FieldFlags, LogicalType, ObjectPath, RowSchema, Shape};
 use datagrep_api::value::{Document, Geometry, TzSpec, Value};
@@ -74,6 +74,17 @@ impl WireError {
             other => DbError::Protocol(format!("sidecar sent error kind `{other}`: {message}")),
         }
     }
+}
+
+// `conn` is added by the link that sends it.
+pub fn begin_params(read_only: bool, isolation: Option<IsolationLevel>) -> Json {
+    let isolation = isolation.map(|level| match level {
+        IsolationLevel::ReadUncommitted => "read_uncommitted",
+        IsolationLevel::ReadCommitted => "read_committed",
+        IsolationLevel::RepeatableRead => "repeatable_read",
+        IsolationLevel::Serializable => "serializable",
+    });
+    json!({ "read_only": read_only, "isolation": isolation })
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
