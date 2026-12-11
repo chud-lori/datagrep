@@ -423,6 +423,11 @@ fn handle_execute<'conn>(
     next_cursor_id: &mut u64,
 ) -> Result<ExecOutcome, DbError> {
     if let Request::Op(Op::Mutate(batch)) = req {
+        if read_only {
+            return Err(DbError::Unsupported {
+                feature: "editing rows on a read-only connection, so the edit is refused".into(),
+            });
+        }
         return handle_mutate(conn, batch);
     }
 

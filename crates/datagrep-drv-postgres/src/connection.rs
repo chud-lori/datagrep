@@ -37,6 +37,16 @@ pub(crate) fn refuse_unsafe_in_read_only(text: &str, read_only: bool) -> Result<
     Ok(())
 }
 
+// The edit path opens its transaction READ WRITE explicitly, which overrides the session's read-only default.
+pub(crate) fn refuse_edit_in_read_only(read_only: bool) -> Result<(), DbError> {
+    if read_only {
+        return Err(DbError::Unsupported {
+            feature: "editing rows on a read-only connection, so the edit is refused".into(),
+        });
+    }
+    Ok(())
+}
+
 fn request_kind(req: &Request) -> &'static str {
     match req {
         Request::Native { .. } => "native",
@@ -140,6 +150,7 @@ impl PgConnection {
     }
 
     async fn execute_mutate(&self, batch: &MutationBatch) -> Result<Box<dyn Cursor>, DbError> {
+        refuse_edit_in_read_only(self.pool.read_only())?;
         if batch.mutations.is_empty() {
             return Ok(Box::new(AckCursor::new(0)));
         }
@@ -252,7 +263,7 @@ impl Connection for PgConnection {
     async fn begin(&self, opts: TxOpts) -> Result<Box<dyn Transaction>, DbError> {
         let cmd_tx = actor::spawn(
             self.pool.acquire().await?.into_guard(),
-            opts.read_only,
+            opts.read_only || self.pool.read_only(),
             opts.isolation,
         );
         Ok(Box::new(PgTransaction::new(cmd_tx, self.pool.read_only())))

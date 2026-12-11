@@ -43,6 +43,11 @@ async fn run_mutation(
     profile: &str,
     batch: MutationBatch,
 ) -> Result<(Vec<Value>, Vec<Notice>), String> {
+    if core.saved_profile(profile).await?.read_only {
+        return Err(format!(
+            "profile `{profile}` is read-only: refused a row edit before it reached the server"
+        ));
+    }
     let (lease, _) = core.leased(profile).await?;
 
     let mut cursor = lease
@@ -202,6 +207,44 @@ mod tests {
                      "key":[[[{"Field":"_id"}],{"Str":"x"}]]}}]}"#;
         let batch: MutationBatch = serde_json::from_str(json).expect("valid batch");
         assert_eq!(batch.mutations.len(), 1);
+    }
+
+    #[test]
+    fn a_read_only_profile_refuses_a_row_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ro-edit.db");
+        let core = Box::into_raw(Box::new(
+            DatagrepCore::with_store_in_memory_secrets(datagrep_profiles::Store::open_in_memory())
+                .expect("core"),
+        ));
+        let name = CString::new("ro-edit").unwrap();
+        let url = CString::new(format!("sqlite://{}", db.display())).unwrap();
+        let options = CString::new(r#"{"read_only":true}"#).unwrap();
+        let edit = CString::new(
+            r#"{"mutations":[{"Delete":{"path":["t"],"key":[[[{"Field":"x"}],{"I64":1}]]}}]}"#,
+        )
+        .unwrap();
+        let mut err: *mut c_char = std::ptr::null_mut();
+        // SAFETY: a live core from Box::into_raw, NUL-terminated CStrings, and a writable err slot.
+        unsafe {
+            assert!(crate::profiles::datagrep_profiles_add_json(
+                core,
+                name.as_ptr(),
+                url.as_ptr(),
+                options.as_ptr(),
+                &mut err,
+            ));
+            let out = datagrep_mutate(core, name.as_ptr(), edit.as_ptr(), &mut err);
+            assert!(out.is_null(), "a read-only profile applied a row edit");
+            assert!(!err.is_null(), "the refusal must carry a message");
+            let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
+            crate::core::datagrep_string_free(err);
+            assert!(
+                msg.contains("`ro-edit` is read-only"),
+                "the refusal must name the profile: {msg}"
+            );
+            crate::core::datagrep_core_free(core);
+        }
     }
 
     #[test]

@@ -223,6 +223,11 @@ impl MySqlConnection {
     }
 
     async fn execute_mutate(&self, batch: &MutationBatch) -> Result<Box<dyn Cursor>, DbError> {
+        if self.read_only.load(Ordering::Acquire) {
+            return Err(DbError::Unsupported {
+                feature: "editing rows on a read-only connection, so the edit is refused".into(),
+            });
+        }
         if batch.mutations.is_empty() {
             return Ok(Box::new(AckCursor::new(0, None, 0)));
         }
@@ -420,11 +425,17 @@ impl Connection for MySqlConnection {
         if guard.is_none() {
             return Err(DbError::Closed);
         }
-        let cmd_tx = actor::spawn_transaction(guard, self.flavor, opts.isolation, opts.read_only);
+        let read_only = self.read_only.load(Ordering::Acquire);
+        let cmd_tx = actor::spawn_transaction(
+            guard,
+            self.flavor,
+            opts.isolation,
+            opts.read_only || read_only,
+        );
         Ok(Box::new(MySqlTransaction::new(
             cmd_tx,
             self.flavor,
-            self.read_only.load(Ordering::Acquire),
+            read_only,
         )))
     }
 
