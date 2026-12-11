@@ -17,6 +17,7 @@ pub const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct PgSession {
     client: Option<Client>,
     read_only: Option<bool>,
+    lexing_pinned: bool,
 }
 
 impl PgSession {
@@ -36,6 +37,11 @@ pub struct PooledClient(OwnedMutexGuard<PgSession>);
 impl PooledClient {
     pub fn into_guard(self) -> OwnedMutexGuard<PgSession> {
         self.0
+    }
+
+    // The next acquire of this session restores the settings the classifier's lexing assumes.
+    pub fn unpin_lexing(&mut self) {
+        self.0.lexing_pinned = false;
     }
 }
 
@@ -72,6 +78,7 @@ impl PgPool {
         pool.slots_mut().push(Arc::new(Mutex::new(PgSession {
             client: Some(client),
             read_only: None,
+            lexing_pinned: false,
         })));
         pool
     }
@@ -156,6 +163,7 @@ impl PgPool {
         let slot: Slot = Arc::new(Mutex::new(PgSession {
             client: None,
             read_only: None,
+            lexing_pinned: false,
         }));
         let mut guard = slot.clone().lock_owned().await; // uncontended by construction
         {
@@ -213,10 +221,22 @@ impl PgPool {
                 guard.read_only = Some(want);
             }
         }
+        if !guard.lexing_pinned {
+            guard
+                .client()?
+                .batch_execute(PIN_LEXING)
+                .await
+                .map_err(map_pg_error)?;
+            guard.lexing_pinned = true;
+        }
         if guard.client.is_none() {
             return Err(DbError::Closed);
         }
         Ok(PooledClient(guard))
+    }
+
+    pub fn read_only(&self) -> bool {
+        *self.read_only.lock().unwrap_or_else(|e| e.into_inner()) == Some(true)
     }
 
     pub async fn set_read_only(&self, on: bool) -> Result<(), DbError> {
@@ -250,6 +270,9 @@ impl PgPool {
         self.slots_mut().len()
     }
 }
+
+// The classifier reads `'\'` as a complete string and assumes UTF-8 bytes; the session must agree.
+const PIN_LEXING: &str = "SET standard_conforming_strings = on; SET client_encoding = 'UTF8'";
 
 fn read_only_sql(on: bool) -> &'static str {
     if on {

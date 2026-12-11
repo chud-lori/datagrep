@@ -8,6 +8,8 @@ description = "Postgres driver for datagrep: streaming, cancellable queries over
 
 [dependencies]
 datagrep-api = { path = "../datagrep-api" }
+# Read-only mode refuses statements by the same lexer the safety gate classifies with.
+datagrep-lang = { path = "../datagrep-lang" }
 
 # Native async Postgres client. `array-impls` off (arrays are decoded
 # manually into datagrep_api::Value::Array — see src/value.rs); "with-*" feature

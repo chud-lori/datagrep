@@ -8,6 +8,9 @@ description = "Elasticsearch / OpenSearch driver for datagrep: hand-rolled REST 
 
 [dependencies]
 datagrep-api = { path = "../datagrep-api" }
+# The read/write rule for console requests lives in datagrep-lang::esdsl, so the
+# safety gate and read-only mode cannot disagree about what is a read.
+datagrep-lang = { path = "../datagrep-lang" }
 
 # The official `elasticsearch` crate is NOT used, deliberately: it has only
 # ever published alpha releases (9.1.0-alpha.1 after ~6 years), and — fatally

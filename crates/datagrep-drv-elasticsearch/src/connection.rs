@@ -31,26 +31,6 @@ use crate::mutate::{
 };
 use crate::value::{serde_to_value, FieldTypes};
 
-// POST-but-read allow-list; _mapping is deliberately absent (POST /_mapping writes). Keep in sync with esdsl::READ_ACTIONS in datagrep-lang.
-const READ_ONLY_POST_ENDPOINTS: &[&str] = &[
-    "_search",
-    "_msearch",
-    "_count",
-    "_explain",
-    "_validate",
-    "_field_caps",
-    "_analyze",
-    "_pit",
-    "_async_search",
-    "_terms_enum",
-    "_rank_eval",
-    "_search_shards",
-    "_resolve",
-    "_mget",
-    "_termvectors",
-    "_mtermvectors",
-];
-
 pub struct EsConnection {
     http: Arc<EsHttp>,
     server_info: ServerInfo,
@@ -719,15 +699,7 @@ fn op_name(op: &Op) -> &'static str {
 }
 
 pub fn is_read_request(req: &ConsoleRequest) -> bool {
-    if req.method.is_read() {
-        return true;
-    }
-    if req.method != Method::Post {
-        return false;
-    }
-    req.path
-        .split('/')
-        .any(|seg| READ_ONLY_POST_ENDPOINTS.contains(&seg))
+    datagrep_lang::esdsl::is_read_request(req.method.as_str(), &req.path)
 }
 
 fn refuse_if_write(req: &ConsoleRequest) -> Result<(), DbError> {

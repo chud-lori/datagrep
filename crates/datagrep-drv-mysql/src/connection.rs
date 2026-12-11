@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use datagrep_api::error::DbError;
 use datagrep_api::request::{DdlOp, ExecOpts, Mutation, MutationBatch, Op, Request};
 use datagrep_api::value::Value;
 
-use datagrep_lang::sql::splitter;
+use datagrep_lang::sql::{classifier, splitter};
 
 use crate::actor::{self, ActorCmd, ExecOutcome};
 use crate::canceller::MySqlCanceller;
@@ -50,6 +51,7 @@ pub struct MySqlConnection {
     flavor: Flavor,
     conn_id: u32,
     kill_pool: Pool,
+    read_only: AtomicBool,
 }
 
 impl MySqlConnection {
@@ -68,6 +70,7 @@ impl MySqlConnection {
             flavor,
             conn_id,
             kill_pool,
+            read_only: AtomicBool::new(false),
         }
     }
 
@@ -84,6 +87,15 @@ impl MySqlConnection {
                         ),
                     });
                 }
+                let pinned = pin_lexing_after(&statements);
+                if pinned.len() > statements.len() && !params.is_empty() {
+                    return Err(DbError::Unsupported {
+                        feature: "positional parameters with a statement that changes sql_mode \
+                                  or the character set"
+                            .into(),
+                    });
+                }
+                let statements = pinned;
                 Ok(Compiled {
                     statements,
                     params: params.clone(),
@@ -151,7 +163,7 @@ impl MySqlConnection {
                 Ok(compiled)
             }
             Op::Ddl(DdlOp::Native { text }) => Ok(Compiled {
-                statements: split_statements(text),
+                statements: pin_lexing_after(&split_statements(text)),
                 params: Vec::new(),
                 timeout: opts.timeout,
                 row_limit: None,
@@ -278,6 +290,48 @@ impl MySqlConnection {
     }
 }
 
+// The classifier assumes backslash escapes and `'`-only strings, so the session mode must not change either.
+pub(crate) const PIN_SQL_MODE: &str = "SET SESSION sql_mode = TRIM(BOTH ',' FROM \
+     REPLACE(REPLACE(CONCAT(',', @@SESSION.sql_mode, ','), \
+     ',NO_BACKSLASH_ESCAPES,', ','), ',ANSI_QUOTES,', ','))";
+
+const PIN_CHARSET: &str = "SET NAMES utf8mb4";
+
+// Restores both settings straight after any statement that may have changed them.
+fn pin_lexing_after(statements: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(statements.len());
+    for stmt in statements {
+        out.push(stmt.clone());
+        if classifier::changes_lexing(stmt, datagrep_api::SqlDialect::Mysql) {
+            out.extend([PIN_SQL_MODE.to_string(), PIN_CHARSET.to_string()]);
+        }
+    }
+    out
+}
+
+// The server enforces read-only, but the session can switch it off; refuse every statement that could.
+pub(crate) fn refuse_lifting_read_only(
+    compiled: &Compiled,
+    read_only: bool,
+) -> Result<(), DbError> {
+    if !read_only {
+        return Ok(());
+    }
+    match compiled
+        .statements
+        .iter()
+        .find(|stmt| classifier::unsafe_in_read_only(stmt, datagrep_api::SqlDialect::Mysql))
+    {
+        Some(stmt) => Err(DbError::Unsupported {
+            feature: format!(
+                "`{stmt}` could make this read-only connection writable or change how its \
+                 statements are read, so it is refused"
+            ),
+        }),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn split_statements(text: &str) -> Vec<String> {
     splitter::split(text, datagrep_api::SqlDialect::Mysql)
         .into_iter()
@@ -322,6 +376,7 @@ impl Connection for MySqlConnection {
             }
         }
         let compiled = Self::compile(&req, self.flavor)?;
+        refuse_lifting_read_only(&compiled, self.read_only.load(Ordering::Acquire))?;
         tracing::debug!(
             statements = compiled.statements.len(),
             param_count = compiled.params.len(),
@@ -344,7 +399,11 @@ impl Connection for MySqlConnection {
             return Err(DbError::Closed);
         }
         let cmd_tx = actor::spawn_transaction(guard, self.flavor, opts.isolation, opts.read_only);
-        Ok(Box::new(MySqlTransaction::new(cmd_tx, self.flavor)))
+        Ok(Box::new(MySqlTransaction::new(
+            cmd_tx,
+            self.flavor,
+            self.read_only.load(Ordering::Acquire),
+        )))
     }
 
     async fn set_read_only(&self, on: bool) -> Result<Enforcement, DbError> {
@@ -356,6 +415,7 @@ impl Connection for MySqlConnection {
             "SET SESSION TRANSACTION READ WRITE"
         };
         conn.query_drop(sql).await.map_err(map_mysql_error)?;
+        self.read_only.store(on, Ordering::Release);
         // The server itself now refuses writes on this session.
         Ok(Enforcement::Server)
     }
@@ -400,6 +460,60 @@ mod tests {
         assert_eq!(stmts.len(), 2);
         assert!(stmts[0].starts_with("CREATE PROCEDURE"));
         assert_eq!(stmts[1], "SELECT 3");
+    }
+
+    #[test]
+    fn read_only_refuses_statements_that_switch_it_off() {
+        let compiled =
+            |text: &str| MySqlConnection::compile(&Request::native(text), Flavor::MySql).unwrap();
+        for text in [
+            "SET SESSION TRANSACTION READ WRITE",
+            "SELECT 1; SET SESSION TRANSACTION READ WRITE",
+            "DELIMITER //\nSELECT 1; SET SESSION TRANSACTION READ WRITE //",
+            "SET @@session.transaction_read_only = 0",
+        ] {
+            assert!(
+                matches!(
+                    refuse_lifting_read_only(&compiled(text), true),
+                    Err(DbError::Unsupported { .. })
+                ),
+                "{text}"
+            );
+            assert!(refuse_lifting_read_only(&compiled(text), false).is_ok());
+        }
+        assert!(refuse_lifting_read_only(&compiled("SELECT 1; SELECT 2"), true).is_ok());
+        for text in ["SET SESSION sql_mode = 'ANSI_QUOTES'", "SET NAMES gbk"] {
+            assert!(
+                refuse_lifting_read_only(&compiled(text), true).is_err(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn lexing_settings_are_restored_after_a_statement_changes_them() {
+        let c = MySqlConnection::compile(
+            &Request::native("SET sql_mode = 'ANSI_QUOTES'; SELECT 1"),
+            Flavor::MySql,
+        )
+        .unwrap();
+        assert_eq!(
+            c.statements,
+            vec![
+                "SET sql_mode = 'ANSI_QUOTES'".to_string(),
+                PIN_SQL_MODE.to_string(),
+                PIN_CHARSET.to_string(),
+                "SELECT 1".to_string(),
+            ]
+        );
+        let req = Request::Native {
+            text: StdArc::from("SET sql_mode = ?"),
+            params: vec![Value::Str(StdArc::from("ANSI_QUOTES"))],
+            opts: ExecOpts::default(),
+        };
+        assert!(MySqlConnection::compile(&req, Flavor::MySql).is_err());
+        let plain = MySqlConnection::compile(&Request::native("SELECT 1"), Flavor::MySql).unwrap();
+        assert_eq!(plain.statements, vec!["SELECT 1"]);
     }
 
     #[test]

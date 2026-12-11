@@ -5,11 +5,12 @@ use crate::StatementClass;
 
 enum Lexeme<'a> {
     Word(&'a str),
-    QuotedIdent,
+    QuotedIdent(&'a str),
     Open,
     Close,
     Comma,
     Dot,
+    Semicolon,
 }
 
 fn is_word_start(b: u8) -> bool {
@@ -27,8 +28,10 @@ fn significant_lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
     for chunk in chunks {
         let range = match chunk {
             Chunk::Code(range) => range,
-            Chunk::Quoted(_, QuoteKind::DoubleIdent | QuoteKind::Backtick | QuoteKind::Bracket) => {
-                out.push(Lexeme::QuotedIdent);
+            Chunk::Quoted(r, QuoteKind::DoubleIdent | QuoteKind::Backtick | QuoteKind::Bracket) => {
+                let quoted = &stmt[r];
+                let inner = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or("");
+                out.push(Lexeme::QuotedIdent(inner));
                 continue;
             }
             _ => continue,
@@ -52,6 +55,7 @@ fn significant_lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
                     b')' => out.push(Lexeme::Close),
                     b',' => out.push(Lexeme::Comma),
                     b'.' => out.push(Lexeme::Dot),
+                    b';' => out.push(Lexeme::Semicolon),
                     _ => {}
                 }
                 i += 1;
@@ -64,13 +68,110 @@ fn significant_lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
 pub fn classify(stmt: &str, dialect: SqlDialect) -> StatementClass {
     let toks = significant_lexemes(stmt, dialect);
     match classify_from(&toks, 0, dialect).0 {
-        StatementClass::Read if has_executable_comment(stmt) => StatementClass::Unknown,
+        StatementClass::Read if has_executable_comment(stmt) || has_inner_semicolon(&toks) => {
+            StatementClass::Unknown
+        }
         // ClickHouse quotes with `$tag$` heredocs whose rules this lexer does not mirror.
         StatementClass::Read if dialect == SqlDialect::Clickhouse && stmt.contains('$') => {
             StatementClass::Unknown
         }
         class => class,
     }
+}
+
+// A custom DELIMITER leaves `;` inside one piece, and the server runs what follows it.
+fn has_inner_semicolon(toks: &[Lexeme<'_>]) -> bool {
+    toks.iter()
+        .position(|t| matches!(t, Lexeme::Semicolon))
+        .is_some_and(|at| toks[at..].iter().any(|t| !matches!(t, Lexeme::Semicolon)))
+}
+
+// Settings that decide how the server reads quotes, backslashes and bytes; the lexer assumes their defaults.
+const LEXING_SETTINGS: &[&str] = &[
+    "sql_mode",
+    "standard_conforming_strings",
+    "client_encoding",
+    "names",
+    "charset",
+    "character",
+    "character_set_client",
+    "character_set_connection",
+];
+
+const READ_ONLY_SETTINGS: &[&str] = &[
+    "transaction_read_only",
+    "tx_read_only",
+    "default_transaction_read_only",
+];
+
+// Words of each statement in `script`, quoted identifiers unquoted; `None` when executable comments hide text.
+fn statement_words(script: &str, dialect: SqlDialect) -> Option<Vec<Vec<&str>>> {
+    if has_executable_comment(script) {
+        return None;
+    }
+    let toks = significant_lexemes(script, dialect);
+    let statements = toks
+        .split(|t| matches!(t, Lexeme::Semicolon))
+        .map(|stmt| {
+            stmt.iter()
+                .filter_map(|t| match t {
+                    Lexeme::Word(w) | Lexeme::QuotedIdent(w) => Some(*w),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|words| !words.is_empty())
+        .collect();
+    Some(statements)
+}
+
+fn is(word: &str, keyword: &str) -> bool {
+    word.eq_ignore_ascii_case(keyword)
+}
+
+fn mentions(words: &[&str], set: &[&str]) -> bool {
+    words.iter().any(|w| set.iter().any(|k| is(w, k)))
+}
+
+// True when a statement could change a setting that decides how later statement text is lexed.
+pub fn changes_lexing(script: &str, dialect: SqlDialect) -> bool {
+    let Some(statements) = statement_words(script, dialect) else {
+        return true;
+    };
+    statements.iter().any(|words| {
+        let first = words[0];
+        // MySQL's PREPARE and EXECUTE IMMEDIATE run statement text the lexer only sees as a string.
+        let runs_hidden_text =
+            dialect == SqlDialect::Mysql && (is(first, "PREPARE") || is(first, "EXECUTE"));
+        runs_hidden_text
+            || is(first, "RESET")
+            || is(first, "DISCARD")
+            || mentions(words, &["set_config"])
+            || (is(first, "SET") && mentions(words, LEXING_SETTINGS))
+    })
+}
+
+// True when a statement could make a read-only session writable or change how its text is lexed.
+pub fn unsafe_in_read_only(script: &str, dialect: SqlDialect) -> bool {
+    if changes_lexing(script, dialect) {
+        return true;
+    }
+    let Some(statements) = statement_words(script, dialect) else {
+        return true;
+    };
+    statements.iter().any(|words| {
+        let first = words[0];
+        let read_write = words
+            .windows(2)
+            .any(|pair| is(pair[0], "READ") && is(pair[1], "WRITE"));
+        if is(first, "SET") {
+            read_write || mentions(words, READ_ONLY_SETTINGS)
+        } else if is(first, "START") || is(first, "BEGIN") {
+            read_write
+        } else {
+            is(first, "PRAGMA") && mentions(words, &["query_only"])
+        }
+    })
 }
 
 // MySQL runs `/*! */` and `/*M! */` bodies; raw text is searched since its quoting rules differ from the lexer's.
@@ -652,7 +753,7 @@ fn prove_read(toks: &[Lexeme<'_>], dialect: SqlDialect) -> StatementClass {
         {
             return StatementClass::Write;
         }
-        if !matches!(tok, Lexeme::Word(_) | Lexeme::QuotedIdent)
+        if !matches!(tok, Lexeme::Word(_) | Lexeme::QuotedIdent(_))
             || !matches!(toks.get(i + 1), Some(Lexeme::Open))
         {
             continue;
@@ -723,6 +824,131 @@ mod tests {
             ),
             Read
         );
+    }
+
+    #[test]
+    fn a_second_statement_inside_one_piece_is_not_a_read() {
+        assert_eq!(
+            super::classify("SELECT 1; DELETE FROM users", SqlDialect::Mysql),
+            Unknown
+        );
+        assert_eq!(
+            super::classify("SHOW TABLES; DROP TABLE t", SqlDialect::Mysql),
+            Unknown
+        );
+        assert_eq!(super::classify("SELECT 1;", SqlDialect::Mysql), Read);
+        assert_eq!(
+            super::classify("SELECT ';' FROM t", SqlDialect::Mysql),
+            Read
+        );
+    }
+
+    #[test]
+    fn dangerous_functions_are_not_proven_reads() {
+        for call in [
+            "set_config('role', 'admin', false)",
+            "pg_terminate_backend(42)",
+            "pg_cancel_backend(42)",
+            "dblink_exec('dbname=x', 'DELETE FROM t')",
+            "lo_import('/etc/passwd')",
+            "lo_export(1, '/tmp/x')",
+            "pg_read_file('/etc/passwd')",
+            "pg_read_binary_file('/etc/passwd')",
+            "pg_ls_dir('/')",
+        ] {
+            assert_ne!(classify(&format!("SELECT {call}")), Read, "{call}");
+        }
+    }
+
+    #[test]
+    fn statements_that_lift_read_only_are_recognised() {
+        let mysql = |s: &str| unsafe_in_read_only(s, SqlDialect::Mysql);
+        for stmt in [
+            "SET SESSION TRANSACTION READ WRITE",
+            "set transaction read write",
+            "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE",
+            "SET @@SESSION.transaction_read_only = 0",
+            "SET @@session.`transaction_read_only` = 0",
+            "SET SESSION tx_read_only = OFF",
+            "START TRANSACTION READ WRITE",
+            "SELECT 1; SET SESSION TRANSACTION READ WRITE",
+            "/*!80000 SET SESSION TRANSACTION READ WRITE */",
+            "PREPARE s FROM 'SET SESSION TRANSACTION READ WRITE'",
+            "EXECUTE IMMEDIATE 'SET SESSION TRANSACTION READ WRITE'",
+        ] {
+            assert!(mysql(stmt), "{stmt}");
+        }
+        for stmt in [
+            "SELECT * FROM t WHERE note = 'read write'",
+            "SELECT @@transaction_read_only",
+            "SET @x = 1",
+            "SET SESSION TRANSACTION READ ONLY",
+            "START TRANSACTION READ ONLY",
+            "BEGIN",
+        ] {
+            assert!(!mysql(stmt), "{stmt}");
+        }
+
+        let postgres = |s: &str| unsafe_in_read_only(s, SqlDialect::Postgres);
+        for stmt in [
+            "SELECT set_config('default_transaction_read_only', 'off', false)",
+            "SELECT set_config('transaction_read_only', 'off', true)",
+            "SET default_transaction_read_only = off",
+            "SET SESSION default_transaction_read_only TO DEFAULT",
+            "SET transaction_read_only = off",
+            "SET \"default_transaction_read_only\" = off",
+            "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE",
+            "START TRANSACTION READ WRITE",
+            "BEGIN READ WRITE",
+            "RESET ALL",
+            "DISCARD ALL",
+        ] {
+            assert!(postgres(stmt), "{stmt}");
+        }
+        assert!(!postgres("SELECT current_setting('transaction_read_only')"));
+        assert!(!postgres("BEGIN"));
+
+        let sqlite = |s: &str| unsafe_in_read_only(s, SqlDialect::Sqlite);
+        assert!(sqlite("PRAGMA query_only = 0"));
+        assert!(sqlite("PRAGMA main.query_only = OFF"));
+        assert!(!sqlite("PRAGMA table_info(t)"));
+    }
+
+    #[test]
+    fn statements_that_change_lexing_are_recognised() {
+        for (stmt, dialect) in [
+            ("SET sql_mode = 'ANSI_QUOTES'", SqlDialect::Mysql),
+            (
+                "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'",
+                SqlDialect::Mysql,
+            ),
+            ("SET @@session.`sql_mode` = ''", SqlDialect::Mysql),
+            ("SET NAMES gbk", SqlDialect::Mysql),
+            ("SET CHARACTER SET sjis", SqlDialect::Mysql),
+            ("PREPARE s FROM @q", SqlDialect::Mysql),
+            (
+                "SET standard_conforming_strings = off",
+                SqlDialect::Postgres,
+            ),
+            ("SET client_encoding = 'SJIS'", SqlDialect::Postgres),
+            (
+                "SELECT set_config('standard_conforming_strings', 'off', false)",
+                SqlDialect::Postgres,
+            ),
+            ("RESET ALL", SqlDialect::Postgres),
+        ] {
+            assert!(changes_lexing(stmt, dialect), "{stmt}");
+            assert!(unsafe_in_read_only(stmt, dialect), "{stmt}");
+        }
+        assert!(!changes_lexing(
+            "SET search_path = app",
+            SqlDialect::Postgres
+        ));
+        assert!(!changes_lexing(
+            "PREPARE p AS SELECT 1",
+            SqlDialect::Postgres
+        ));
+        assert!(!changes_lexing("SELECT @@sql_mode", SqlDialect::Mysql));
     }
 
     #[test]

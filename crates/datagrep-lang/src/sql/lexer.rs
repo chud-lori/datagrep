@@ -46,7 +46,9 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
         match b {
             b'\'' => {
                 flush_code!(i);
-                let end = scan_simple_quoted(bytes, i, b'\'', mysql_like);
+                let backslash_escapes = mysql_like
+                    || (dialect == SqlDialect::Postgres && is_escape_string_prefix(bytes, i));
+                let end = scan_simple_quoted(bytes, i, b'\'', backslash_escapes);
                 chunks.push(Chunk::Quoted(i..end, QuoteKind::SingleString));
                 i = end;
                 code_start = i;
@@ -58,7 +60,7 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
                 i = end;
                 code_start = i;
             }
-            b'`' if mysql_like => {
+            b'`' if mysql_like || dialect == SqlDialect::Sqlite => {
                 flush_code!(i);
                 let end = scan_simple_quoted(bytes, i, b'`', dialect == SqlDialect::Clickhouse);
                 chunks.push(Chunk::Quoted(i..end, QuoteKind::Backtick));
@@ -72,7 +74,7 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
                 i = end;
                 code_start = i;
             }
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+            b'-' if bytes.get(i + 1) == Some(&b'-') && starts_line_comment(bytes, i, dialect) => {
                 flush_code!(i);
                 let end = scan_line_comment(bytes, i);
                 chunks.push(Chunk::Comment(i..end));
@@ -94,7 +96,7 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
                 i = end;
                 code_start = i;
             }
-            b'$' if dialect == SqlDialect::Postgres => {
+            b'$' if dialect == SqlDialect::Postgres && !continues_identifier(bytes, i) => {
                 if let Some((tag_end, close_end)) = try_scan_dollar_quote(bytes, i) {
                     flush_code!(i);
                     let _ = tag_end;
@@ -129,6 +131,38 @@ fn scan_simple_quoted(bytes: &[u8], start: usize, quote: u8, backslash_escapes: 
         i += 1;
     }
     i
+}
+
+// Postgres `E'...'`: the `E` must stand alone, or `SOME'x'` would count.
+fn is_escape_string_prefix(bytes: &[u8], quote: usize) -> bool {
+    let Some(prefix) = quote.checked_sub(1) else {
+        return false;
+    };
+    matches!(bytes[prefix], b'E' | b'e')
+        && !prefix
+            .checked_sub(1)
+            .is_some_and(|p| is_ident_byte(bytes[p]))
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+// `a$$` is one identifier in Postgres, so only a number or a non-identifier byte may precede a dollar quote.
+fn continues_identifier(bytes: &[u8], at: usize) -> bool {
+    let start = bytes[..at]
+        .iter()
+        .rposition(|&b| !is_ident_byte(b))
+        .map_or(0, |p| p + 1);
+    start < at && !bytes[start].is_ascii_digit()
+}
+
+// MySQL needs whitespace or a control character after `--`; `--1` is two minus signs.
+fn starts_line_comment(bytes: &[u8], start: usize, dialect: SqlDialect) -> bool {
+    dialect != SqlDialect::Mysql
+        || bytes
+            .get(start + 2)
+            .is_none_or(|b| b.is_ascii_whitespace() || b.is_ascii_control())
 }
 
 fn scan_bracket_quoted(bytes: &[u8], start: usize) -> usize {
@@ -271,6 +305,18 @@ mod tests {
     }
 
     #[test]
+    fn dollar_inside_an_identifier_does_not_open_a_quote() {
+        let src = "select 1 as a$$ into t from u as b$$";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..src.len()]);
+        let src = "select x$tag$ from t";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..src.len()]);
+        let src = "select 1$$a$$";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..8]);
+        let src = "select ($$a$$)";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..8, 13..14]);
+    }
+
+    #[test]
     fn dollar_bind_param_is_not_a_dollar_quote() {
         let src = "select * from t where id = $1";
         let chunks = lex_chunks(src, SqlDialect::Postgres);
@@ -297,6 +343,37 @@ mod tests {
         assert_eq!(code(src, SqlDialect::Postgres), vec![0..7]);
         let src = r#"select "a\"", 1"#;
         assert_eq!(code(src, SqlDialect::Mysql), vec![0..7, 12..src.len()]);
+    }
+
+    #[test]
+    fn mysql_double_dash_needs_whitespace_to_comment() {
+        assert_eq!(code("select 1 --1", SqlDialect::Mysql), vec![0..12]);
+        assert_eq!(code("select 1 -- c", SqlDialect::Mysql), vec![0..9]);
+        assert_eq!(code("select 1 --\tc", SqlDialect::Mysql), vec![0..9]);
+        assert_eq!(code("select 1 --", SqlDialect::Mysql), vec![0..9]);
+        assert_eq!(code("select 1 --1", SqlDialect::Postgres), vec![0..9]);
+    }
+
+    #[test]
+    fn postgres_escape_strings_honour_backslash_escapes() {
+        let src = r"select E'a\'', 1";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..8, 13..src.len()]);
+        let src = r"select e'a\\', 1";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..8, 13..src.len()]);
+        // Only a standalone E prefixes; `some'..'` is an ordinary string.
+        let src = r"select some'a\', 1";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..11, 15..src.len()]);
+        let src = r"select U&'a\', 1";
+        assert_eq!(code(src, SqlDialect::Postgres), vec![0..9, 13..src.len()]);
+    }
+
+    #[test]
+    fn sqlite_accepts_backtick_identifiers() {
+        let src = "select `a'b` from t";
+        let chunks = lex_chunks(src, SqlDialect::Sqlite);
+        assert!(chunks.iter().any(
+            |c| matches!(c, Chunk::Quoted(r, QuoteKind::Backtick) if &src[r.clone()] == "`a'b`")
+        ));
     }
 
     #[test]

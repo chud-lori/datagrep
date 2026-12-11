@@ -356,7 +356,7 @@ glib::wrapper! {
 
 impl HistoryStore {
     pub fn new(directory: PathBuf) -> Self {
-        let _ = fs::create_dir_all(&directory);
+        let _ = crate::store::create_private_dir(&directory);
         let store: Self = glib::Object::new();
         let imp = store.imp();
         imp.retention.set(read_retention(&directory));
@@ -698,7 +698,7 @@ fn day_files(directory: &Path) -> Vec<(String, PathBuf)> {
 
 fn write_atomically(path: &Path, bytes: &[u8]) {
     let temp = path.with_extension("jsonl.tmp");
-    if fs::write(&temp, bytes).is_ok() {
+    if crate::store::write_private(&temp, bytes).is_ok() {
         let _ = fs::rename(&temp, path);
     }
 }
@@ -736,5 +736,5 @@ fn write_retention(retention: Retention, directory: &Path) {
         "{{\n    \"maxDays\": {},\n    \"maxEntries\": {}\n}}\n",
         retention.max_days, retention.max_entries
     );
-    let _ = fs::write(retention_path(directory), text);
+    let _ = crate::store::write_private(&retention_path(directory), text.as_bytes());
 }

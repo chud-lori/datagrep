@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 use super::{Row, RowSink, Summary};
@@ -50,10 +51,22 @@ impl<W: Write + Send> RowSink for CsvSink<W> {
     }
 }
 
+// A spreadsheet runs a cell starting with one of these as a formula; plain numbers are left alone.
+fn defuse_formula(field: &str) -> Cow<'_, str> {
+    let trigger = field.starts_with(['=', '+', '-', '@', '\t', '\r']);
+    if trigger && field.parse::<f64>().is_err() {
+        Cow::Owned(format!("'{field}"))
+    } else {
+        Cow::Borrowed(field)
+    }
+}
+
 fn write_csv_field<W: Write>(out: &mut W, delim: u8, field: &str, first: bool) -> io::Result<()> {
     if !first {
         out.write_all(&[delim])?;
     }
+    let field = defuse_formula(field);
+    let field = field.as_ref();
     let delim_char = delim as char;
     let needs_quoting =
         field.contains(delim_char) || field.contains('"') || field.contains(['\n', '\r']);
@@ -101,6 +114,25 @@ mod tests {
     fn fields_with_commas_or_quotes_are_quoted_and_escaped() {
         let out = render(&[vec!["a,b", "she said \"hi\""]]);
         assert_eq!(out, "a,b\r\n\"a,b\",\"she said \"\"hi\"\"\"\r\n");
+    }
+
+    #[test]
+    fn formula_cells_are_prefixed_so_spreadsheets_show_them_as_text() {
+        let out = render(&[
+            vec!["=HYPERLINK(\"x\")", "+1+cmd"],
+            vec!["-2+3", "@SUM(A1)"],
+        ]);
+        assert_eq!(
+            out,
+            "a,b\r\n\"'=HYPERLINK(\"\"x\"\")\",'+1+cmd\r\n'-2+3,'@SUM(A1)\r\n"
+        );
+        assert_eq!(render(&[vec!["\tx", "\rx"]]), "a,b\r\n'\tx,\"'\rx\"\r\n");
+    }
+
+    #[test]
+    fn numbers_and_ordinary_text_are_not_prefixed() {
+        assert_eq!(render(&[vec!["-5", "+1.5e3"]]), "a,b\r\n-5,+1.5e3\r\n");
+        assert_eq!(render(&[vec!["a=b", "x-y"]]), "a,b\r\na=b,x-y\r\n");
     }
 
     #[test]

@@ -92,6 +92,41 @@ pub fn support_dir() -> PathBuf {
     }
 }
 
+/// Query text and history are the owner's alone: the directory becomes 0700 and every file in it 0600.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    restrict(dir, 0o700)?;
+    for entry in fs::read_dir(dir)?.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            restrict(&entry.path(), 0o600)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(bytes)?;
+    // `mode` only applies on creation; a leftover file keeps its old bits otherwise.
+    restrict(path, 0o600)
+}
+
+#[cfg(unix)]
+fn restrict(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn restrict(_path: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// A launcher-set var arrives with `~` unexpanded; macOS and Qt expand it, so this must too.
 fn expand_tilde(raw: &str, home: &Path) -> PathBuf {
     if raw == "~" {
@@ -121,7 +156,7 @@ pub struct SavedQueryStore {
 impl SavedQueryStore {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         let directory = directory.into();
-        let _ = fs::create_dir_all(&directory);
+        let _ = create_private_dir(&directory);
         Self { directory }
     }
 
@@ -148,7 +183,7 @@ impl SavedQueryStore {
     /// Atomic per file: a crash mid-write keeps the previous version, never a truncated one.
     fn write_atomic(&self, path: &Path, bytes: &[u8]) {
         let tmp = path.with_extension("tmp");
-        if fs::write(&tmp, bytes).is_ok() {
+        if write_private(&tmp, bytes).is_ok() {
             let _ = fs::rename(&tmp, path);
         }
     }
@@ -281,6 +316,25 @@ mod tests {
             name: name.map(str::to_string),
             ..Default::default()
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tabs_and_their_directory_are_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let store = temp_store("private");
+        let rec = record("abc", Some("q"));
+        store.save(&rec, "SELECT 1");
+        let sql = store.sql_path(&rec);
+        assert_eq!(mode(store.directory()), 0o700);
+        assert_eq!(mode(&sql), 0o600);
+
+        fs::set_permissions(&sql, fs::Permissions::from_mode(0o644)).unwrap();
+        let reopened = SavedQueryStore::new(store.directory());
+        assert_eq!(mode(&sql), 0o600);
+        let _ = fs::remove_dir_all(reopened.directory());
     }
 
     #[test]

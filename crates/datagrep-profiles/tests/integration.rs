@@ -146,6 +146,30 @@ async fn bak_snapshot_is_created_on_migration() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn the_config_dir_and_database_are_private_to_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("datagrep");
+    let path = config.join("datagrep.db");
+
+    Store::open(&path)
+        .list_folders()
+        .await
+        .expect("open+migrate");
+    assert_eq!(mode(&config), 0o700);
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(mode(&config.join("datagrep.db.bak")), 0o600);
+
+    // A database an older build left world-readable is tightened on the next open.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    Store::open(&path).list_folders().await.expect("reopen");
+    assert_eq!(mode(&path), 0o600);
+}
+
 #[tokio::test]
 async fn reopen_is_idempotent_and_does_not_reapply_migrations() {
     let dir = tempfile::tempdir().expect("tempdir");
