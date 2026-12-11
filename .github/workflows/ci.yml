@@ -154,3 +154,20 @@ jobs:
 
       - name: Build app (stub FFI)
         run: cd ui/macos && swift build -c release
+
+      - name: Install Go (sidecars)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # The release job runs the same script with the real engine; this proves the helpers land and verify.
+      - name: Bundle (stub FFI) and check the engine helpers
+        run: |
+          cd ui/macos
+          DATAGREP_FFI=stub ./build-app.sh
+          for sidecar in ../../dist/.sidecars/darwin-arm64/datagrep-sidecar-*; do
+            codesign --verify --strict "datagrep.app/Contents/Helpers/$(basename "$sidecar")"
+          done
+          codesign --verify --deep --strict datagrep.app
+          ls -l datagrep.app/Contents/Helpers

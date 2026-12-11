@@ -91,6 +91,15 @@ jobs:
           rpm -qp --requires dist/*.rpm
           ls -l dist/
 
+      - name: Check the engine sidecars are packaged
+        run: |
+          for sidecar in dist/.sidecars/linux-amd64/datagrep-sidecar-*; do
+            name="$(basename "$sidecar")"
+            dpkg-deb --contents dist/*.deb | grep -q "\./usr/lib/datagrep/sidecars/$name\$"
+            rpm -qpl dist/*.rpm | grep -qx "/usr/lib/datagrep/sidecars/$name"
+            echo "$name: deb and rpm"
+          done
+
       - name: Checksums
         run: |
           cd dist
