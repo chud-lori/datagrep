@@ -34,6 +34,7 @@ static FAKE: EngineManifest = EngineManifest {
     env: &[],
     browse: "",
     tls_files: false,
+    user_required: true,
 };
 
 static FAKE_TX: EngineManifest = EngineManifest {
@@ -56,6 +57,7 @@ static FAKE_TX: EngineManifest = EngineManifest {
     env: &[],
     browse: "",
     tls_files: false,
+    user_required: true,
 };
 
 const PASSWORD: &str = "hunter2-sidecar-test";

@@ -642,6 +642,18 @@ mod tests {
     }
 
     #[test]
+    fn etcd_without_authentication_needs_no_user() {
+        let user_required = |m: &EngineManifest| {
+            m.config_schema()
+                .fields
+                .iter()
+                .any(|f| &*f.key == "user" && f.required)
+        };
+        assert!(!user_required(&ETCD));
+        assert!(user_required(&CLICKHOUSE));
+    }
+
+    #[test]
     fn only_an_engine_with_tls_offers_the_field() {
         let has_tls =
             |m: &EngineManifest| m.config_schema().fields.iter().any(|f| &*f.key == "tls");

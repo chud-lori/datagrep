@@ -169,8 +169,8 @@ supported answer until the drivers grow TLS.
   4 billion". A panic inside an FFI entry point is contained by `catch_unwind`;
   a panic in a driver task can still take a connection down mid-query.
 - The decoders are not fuzzed.
-- Only ClickHouse, Trino, Neo4j, etcd and Snowflake have tests proving a
-  plaintext downgrade cannot happen silently.
+- Only ClickHouse, Trino, Cassandra, Neo4j, etcd and Snowflake have tests
+  proving a plaintext downgrade cannot happen silently.
 
 ### 2. A hostile connection URL
 

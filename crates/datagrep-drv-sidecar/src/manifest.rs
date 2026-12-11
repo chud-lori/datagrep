@@ -33,6 +33,8 @@ pub struct EngineManifest {
     pub browse: &'static str,
     // The engine reads a CA bundle, client certificate and key from the paths in `tls_ca`, `tls_cert`, `tls_key`.
     pub tls_files: bool,
+    // False when the server may run without authentication, so the dialog does not demand a user.
+    pub user_required: bool,
 }
 
 // The CA bundle replaces the system trust store; the certificate and key go together.
@@ -70,6 +72,7 @@ pub static ORACLE: EngineManifest = EngineManifest {
     // The Oracle language has no directives, so the limit is in the statement.
     browse: "SELECT * FROM {object} WHERE ROWNUM <= {limit}",
     tls_files: false,
+    user_required: true,
 };
 
 pub static CLICKHOUSE: EngineManifest = EngineManifest {
@@ -100,6 +103,7 @@ pub static CLICKHOUSE: EngineManifest = EngineManifest {
     env: &[],
     browse: "-- @limit {limit}\nSELECT * FROM {object};",
     tls_files: false,
+    user_required: true,
 };
 
 pub static TRINO: EngineManifest = EngineManifest {
@@ -131,6 +135,7 @@ pub static TRINO: EngineManifest = EngineManifest {
     env: &[],
     browse: "-- @limit {limit}\nSELECT * FROM {object};",
     tls_files: false,
+    user_required: true,
 };
 
 pub static CASSANDRA: EngineManifest = EngineManifest {
@@ -159,6 +164,7 @@ pub static CASSANDRA: EngineManifest = EngineManifest {
     env: &[],
     browse: "SELECT * FROM {object} LIMIT {limit}",
     tls_files: false,
+    user_required: true,
 };
 
 pub static NEO4J: EngineManifest = EngineManifest {
@@ -184,6 +190,7 @@ pub static NEO4J: EngineManifest = EngineManifest {
     // A table rather than nodes, so the rows show in every result view.
     browse: "MATCH (n:{object}) RETURN elementId(n) AS id, labels(n) AS labels, properties(n) AS properties LIMIT {limit}",
     tls_files: false,
+    user_required: true,
 };
 
 pub static ETCD: EngineManifest = EngineManifest {
@@ -208,6 +215,7 @@ pub static ETCD: EngineManifest = EngineManifest {
     env: &[],
     browse: "get {object}",
     tls_files: true,
+    user_required: false,
 };
 
 // Always HTTPS, so there is no TLS switch; download only, never bundled.
@@ -250,6 +258,7 @@ pub static SNOWFLAKE: EngineManifest = EngineManifest {
     ],
     browse: "-- @limit {limit}\nSELECT * FROM {object};",
     tls_files: false,
+    user_required: true,
 };
 
 // The password field, when set, holds a service-account key's path; otherwise Application Default Credentials apply.
@@ -283,6 +292,7 @@ pub static BIGQUERY: EngineManifest = EngineManifest {
     env: &["GOOGLE_APPLICATION_CREDENTIALS"],
     browse: "-- @limit {limit}\nSELECT * FROM {object};",
     tls_files: false,
+    user_required: true,
 };
 
 pub static ENGINES: &[&EngineManifest] = &[
@@ -401,7 +411,14 @@ impl EngineManifest {
                     Some(ConfigValue::Num(f64::from(self.default_port))),
                     false,
                 ),
-                field("user", "User", FieldKind::Text, true, None, false),
+                field(
+                    "user",
+                    "User",
+                    FieldKind::Text,
+                    self.user_required,
+                    None,
+                    false,
+                ),
                 field(
                     "password",
                     "Password",

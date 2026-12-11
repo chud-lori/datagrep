@@ -30,6 +30,7 @@ static FAKE: EngineManifest = EngineManifest {
     env: &[],
     browse: "",
     tls_files: false,
+    user_required: true,
 };
 
 // The fake's handshake declares ClickHouse in any mode named `clickhouse...`.
@@ -53,6 +54,7 @@ static FAKE_CLICKHOUSE: EngineManifest = EngineManifest {
     env: &[],
     browse: "",
     tls_files: false,
+    user_required: true,
 };
 
 static FAKE_CQL: EngineManifest = EngineManifest {
@@ -75,6 +77,7 @@ static FAKE_CQL: EngineManifest = EngineManifest {
     env: &[],
     browse: "",
     tls_files: false,
+    user_required: true,
 };
 
 async fn core_with(mode: &'static str, safety: SafetyLevel) -> (CoreApi, ProfileId) {
