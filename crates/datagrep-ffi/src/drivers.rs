@@ -289,6 +289,18 @@ mod tests {
             Some("cassandra")
         );
         for url in [
+            "neo4j://h/movies",
+            "neo4j+s://h",
+            "bolt://h:7687",
+            "bolt+s://h",
+        ] {
+            assert_eq!(driver_for_url(url).map(|(i, _)| i), Some("neo4j"), "{url}");
+        }
+        assert_eq!(
+            driver_for_url("etcd://h:2379/app%2F").map(|(i, _)| i),
+            Some("etcd")
+        );
+        for url in [
             "elasticsearch://localhost:9200",
             "http://localhost:9200",
             "https://es.example.com:9243",
@@ -397,8 +409,10 @@ mod tests {
                 "cassandra",
                 "clickhouse",
                 "elasticsearch",
+                "etcd",
                 "mongodb",
                 "mysql",
+                "neo4j",
                 "oracle",
                 "postgres",
                 "redis",

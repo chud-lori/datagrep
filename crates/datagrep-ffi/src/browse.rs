@@ -269,6 +269,15 @@ mod tests {
             browse_statement("cassandra", &path(&["Shop", "or\"ders"]), None).unwrap(),
             "SELECT * FROM \"Shop\".\"or\"\"ders\" LIMIT 500"
         );
+        assert_eq!(
+            browse_statement("neo4j", &path(&["Person"]), None).unwrap(),
+            "MATCH (n:`Person`) RETURN elementId(n) AS id, labels(n) AS labels, \
+             properties(n) AS properties LIMIT 500"
+        );
+        assert_eq!(
+            browse_statement("etcd", &path(&["app/a b"]), None).unwrap(),
+            "get \"app/a b\""
+        );
         let err = browse_statement("clickhouse", &path(&["db"]), None).unwrap_err();
         assert!(err.contains("[database, table]"), "{err}");
     }

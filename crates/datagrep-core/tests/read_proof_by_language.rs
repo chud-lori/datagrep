@@ -113,6 +113,43 @@ fn cql_writes_and_unproven_selects_are_not_reads() {
 }
 
 #[test]
+fn cypher_writes_and_unproven_reads_are_not_reads() {
+    for text in [
+        "CREATE (n:X)",
+        "MATCH (n) DETACH DELETE n",
+        "MATCH (n) SET n.x = 1 RETURN n",
+        "MERGE (n:X {id: 1})",
+        "MATCH (n) RETURN n;\nMATCH (n) DELETE n;",
+        "LOAD CSV FROM 'https://example.com/x.csv' AS row RETURN row",
+        "CALL db.createLabel('X')",
+        "CALL apoc.periodic.iterate('MATCH (n) RETURN n', 'DELETE n', {})",
+        "RETURN apoc.cypher.runFirstColumnSingle('MATCH (n) DELETE n', {})",
+        "CALL { MATCH (n) RETURN n } IN TRANSACTIONS RETURN 1",
+        "PROFILE MATCH (n) RETURN n",
+        "SHOW DATABASES",
+        "USE system MATCH (n) RETURN n",
+    ] {
+        assert_gated(LanguageId::Cypher, text);
+    }
+}
+
+#[test]
+fn etcd_writes_and_unknown_commands_are_not_reads() {
+    for text in [
+        "put k v",
+        "del k --prefix",
+        "txn",
+        "lease grant 60",
+        "compaction 10",
+        "watch k",
+        "get k --print-value-only",
+        "get k\nput k v",
+    ] {
+        assert_gated(LanguageId::Etcd, text);
+    }
+}
+
+#[test]
 fn legitimate_reads_still_pass_without_a_prompt() {
     assert_read(LanguageId::Cql, "SELECT * FROM t WHERE k = 'a;b' -- note");
     assert_read(
@@ -123,6 +160,11 @@ fn legitimate_reads_still_pass_without_a_prompt() {
         LanguageId::Cql,
         "SELECT token(k), writetime(v) FROM t ALLOW FILTERING",
     );
+    assert_read(
+        LanguageId::Cypher,
+        "// @limit 5\nMATCH (n:Person)-[r]->(m) RETURN n, r, m;\nCALL db.labels();",
+    );
+    assert_read(LanguageId::Etcd, "# @limit 5\nget app/ --prefix\nget app/a");
     assert_read(MYSQL, "SELECT id FROM users -- trailing comment");
     assert_read(MYSQL, "SELECT id FROM users --\tsame with a tab");
     assert_read(MYSQL, "SELECT 2 --1");

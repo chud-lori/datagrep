@@ -18,7 +18,7 @@ use datagrep_api::error::DbError;
 use crate::breaker::Breaker;
 use crate::connection::SidecarConnection;
 use crate::install;
-use crate::manifest::EngineManifest;
+use crate::manifest::{EngineManifest, TLS_FILES};
 use crate::process::{Process, Spawn};
 use crate::tunnel::{Dial, TUNNEL_KEY};
 use crate::wire::{config_json, ConnectReply};
@@ -290,7 +290,7 @@ impl Driver for SidecarDriver {
     }
 }
 
-// scheme://user:password@host:port/<path_key>[/<second path key>][?secure=true]
+// scheme://user:password@host:port/<path_key>[/<second path key>][?secure=true][&tls_ca=<path>...]
 pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfig, ConfigError> {
     let invalid = |reason: &str| ConfigError::InvalidUrl {
         reason: reason.to_string(),
@@ -298,6 +298,11 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| invalid("expected scheme://"))?;
+    if scheme.ends_with("+ssc") {
+        return Err(invalid(&format!(
+            "`{scheme}` skips certificate verification, which datagrep never does; use `+s`"
+        )));
+    }
     if !manifest.url_schemes.contains(&scheme) {
         return Err(invalid(&format!(
             "`{scheme}` is not a {} URL",
@@ -307,7 +312,7 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
     let rest = rest.split('#').next().unwrap_or("");
     let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let tls = url_tls(query)?;
+    let tls = url_tls(query)? || scheme.ends_with("+s");
     if tls && manifest.tls_port.is_none() {
         return Err(invalid(&format!(
             "the URL asks for TLS, which the {} engine does not offer yet",
@@ -353,6 +358,14 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
     }
     if manifest.tls_port.is_some() {
         values.insert("tls".into(), ConfigValue::Bool(tls));
+    }
+    if manifest.tls_files {
+        for pair in query.split('&') {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if TLS_FILES.iter().any(|(k, _)| *k == key) && !value.is_empty() {
+                values.insert(key.to_string(), ConfigValue::Str(percent_decode(value)?));
+            }
+        }
     }
     Ok(ConnectionConfig {
         driver: Arc::from(manifest.id),
@@ -408,7 +421,7 @@ fn percent_decode(s: &str) -> Result<String, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{CASSANDRA, CLICKHOUSE, ORACLE, TRINO};
+    use crate::manifest::{CASSANDRA, CLICKHOUSE, ETCD, NEO4J, ORACLE, TRINO};
 
     #[test]
     fn oracle_urls_fill_the_schema_fields() {
@@ -503,6 +516,65 @@ mod tests {
         assert_eq!(cfg.values["port"], ConfigValue::Num(9042.0));
         assert_eq!(cfg.values["tls"], ConfigValue::Bool(true));
         assert!(parse_url(&CASSANDRA, "cassandra://h/shop?tls=maybe").is_err());
+    }
+
+    #[test]
+    fn a_neo4j_plus_s_url_turns_tls_on_and_plus_ssc_is_refused() {
+        let tls = parse_url(&NEO4J, "neo4j+s://neo4j:pw@db.example.com/movies").unwrap();
+        assert_eq!(tls.values["tls"], ConfigValue::Bool(true));
+        assert_eq!(tls.values["database"], ConfigValue::Str("movies".into()));
+        assert_eq!(tls.values["port"], ConfigValue::Num(7687.0));
+        let bolt = parse_url(&NEO4J, "bolt+s://h").unwrap();
+        assert_eq!(bolt.values["tls"], ConfigValue::Bool(true));
+        let plain = parse_url(&NEO4J, "bolt://h:7688").unwrap();
+        assert_eq!(plain.values["tls"], ConfigValue::Bool(false));
+        for url in ["neo4j+ssc://h", "bolt+ssc://h/db"] {
+            let err = parse_url(&NEO4J, url).unwrap_err().to_string();
+            assert!(err.contains("verification"), "{url}: {err}");
+        }
+        assert_eq!(
+            NEO4J.browse_statement(&["Per`son".into()], 500),
+            "MATCH (n:`Per``son`) RETURN elementId(n) AS id, labels(n) AS labels, \
+             properties(n) AS properties LIMIT 500"
+        );
+    }
+
+    #[test]
+    fn an_etcd_url_names_the_prefix_and_the_tls_files() {
+        let cfg = parse_url(
+            &ETCD,
+            "etcd://h/app%2F?tls=true&tls_ca=%2Fetc%2Fca.pem&tls_cert=c.pem&tls_key=k.pem&other=x",
+        )
+        .unwrap();
+        assert_eq!(cfg.values["database"], ConfigValue::Str("app/".into()));
+        assert_eq!(cfg.values["tls"], ConfigValue::Bool(true));
+        assert_eq!(cfg.values["port"], ConfigValue::Num(2379.0));
+        assert_eq!(cfg.values["tls_ca"], ConfigValue::Str("/etc/ca.pem".into()));
+        assert_eq!(cfg.values["tls_cert"], ConfigValue::Str("c.pem".into()));
+        assert_eq!(cfg.values["tls_key"], ConfigValue::Str("k.pem".into()));
+        assert!(!cfg.values.contains_key("other"));
+        let keys: Vec<String> = ETCD
+            .config_schema()
+            .fields
+            .iter()
+            .map(|f| f.key.to_string())
+            .collect();
+        for key in ["tls", "tls_ca", "tls_cert", "tls_key"] {
+            assert!(keys.contains(&key.to_string()), "{keys:?}");
+        }
+        assert!(!TRINO
+            .config_schema()
+            .fields
+            .iter()
+            .any(|f| &*f.key == "tls_ca"));
+        assert!(!parse_url(&TRINO, "trino://u@h/c?tls_ca=x")
+            .unwrap()
+            .values
+            .contains_key("tls_ca"));
+        assert_eq!(
+            ETCD.browse_statement(&["app/a \"b\" \\c".into()], 500),
+            r#"get "app/a \"b\" \\c""#
+        );
     }
 
     #[test]

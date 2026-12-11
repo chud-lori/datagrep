@@ -26,7 +26,16 @@ pub struct EngineManifest {
     pub env: &'static [&'static str],
     // What "Open table" runs: `{limit}` is the row count, `{object}` the quoted table path.
     pub browse: &'static str,
+    // The engine reads a CA bundle, client certificate and key from the paths in `tls_ca`, `tls_cert`, `tls_key`.
+    pub tls_files: bool,
 }
+
+// The CA bundle replaces the system trust store; the certificate and key go together.
+pub const TLS_FILES: [(&str, &str); 3] = [
+    ("tls_ca", "CA certificate file"),
+    ("tls_cert", "Client certificate file"),
+    ("tls_key", "Client key file"),
+];
 
 pub static ORACLE: EngineManifest = EngineManifest {
     id: "oracle",
@@ -52,6 +61,7 @@ pub static ORACLE: EngineManifest = EngineManifest {
     env: &[],
     // The Oracle language has no directives, so the limit is in the statement.
     browse: "SELECT * FROM {object} WHERE ROWNUM <= {limit}",
+    tls_files: false,
 };
 
 pub static CLICKHOUSE: EngineManifest = EngineManifest {
@@ -78,6 +88,7 @@ pub static CLICKHOUSE: EngineManifest = EngineManifest {
     ],
     env: &[],
     browse: "-- @limit {limit}\nSELECT * FROM {object};",
+    tls_files: false,
 };
 
 pub static TRINO: EngineManifest = EngineManifest {
@@ -105,6 +116,7 @@ pub static TRINO: EngineManifest = EngineManifest {
     ],
     env: &[],
     browse: "-- @limit {limit}\nSELECT * FROM {object};",
+    tls_files: false,
 };
 
 pub static CASSANDRA: EngineManifest = EngineManifest {
@@ -129,9 +141,53 @@ pub static CASSANDRA: EngineManifest = EngineManifest {
     ],
     env: &[],
     browse: "SELECT * FROM {object} LIMIT {limit}",
+    tls_files: false,
 };
 
-pub static ENGINES: &[&EngineManifest] = &[&ORACLE, &CLICKHOUSE, &TRINO, &CASSANDRA];
+pub static NEO4J: EngineManifest = EngineManifest {
+    id: "neo4j",
+    display_name: "Neo4j",
+    program: "datagrep-sidecar-neo4j",
+    // `+s` asks for TLS; `+ssc`, which skips verification, is refused.
+    url_schemes: &["neo4j", "bolt", "neo4j+s", "bolt+s"],
+    language: LanguageId::Cypher,
+    // Read-only sessions run in the server's read access mode.
+    flags: Caps::SERVER_CANCEL.union(Caps::READ_ONLY_SESSION),
+    param_style: ParamStyle::None,
+    identifier_quote: '`',
+    default_port: 7687,
+    tls_port: Some(7687),
+    path_key: "database",
+    path_label: "Database",
+    levels: &[("label", ObjectKind::Table), ("property", ObjectKind::Column)],
+    env: &[],
+    // A table rather than nodes, so the rows show in every result view.
+    browse: "MATCH (n:{object}) RETURN elementId(n) AS id, labels(n) AS labels, properties(n) AS properties LIMIT {limit}",
+    tls_files: false,
+};
+
+pub static ETCD: EngineManifest = EngineManifest {
+    id: "etcd",
+    display_name: "etcd",
+    program: "datagrep-sidecar-etcd",
+    url_schemes: &["etcd"],
+    language: LanguageId::Etcd,
+    // etcd has no read-only session, so read-only is the engine refusing put and del.
+    flags: Caps::KEY_ENUMERATION,
+    param_style: ParamStyle::None,
+    identifier_quote: '"',
+    default_port: 2379,
+    tls_port: Some(2379),
+    // The key prefix plays the database's part: keys outside it are foreign.
+    path_key: "database",
+    path_label: "Key prefix",
+    levels: &[("key", ObjectKind::Table)],
+    env: &[],
+    browse: "get {object}",
+    tls_files: true,
+};
+
+pub static ENGINES: &[&EngineManifest] = &[&ORACLE, &CLICKHOUSE, &TRINO, &CASSANDRA, &NEO4J, &ETCD];
 
 pub fn manifest(id: &str) -> Option<&'static EngineManifest> {
     ENGINES.iter().copied().find(|m| m.id == id)
@@ -175,12 +231,16 @@ impl EngineManifest {
             .replace("{object}", &object.join("."))
     }
 
-    // ClickHouse also reads backslash escapes inside a quoted name.
+    // ClickHouse also reads backslash escapes inside a quoted name; an etcd argument reads only those.
     fn quote(&self, name: &str) -> String {
         let q = self.identifier_quote;
+        let etcd = self.language == LanguageId::Etcd;
+        let backslash = etcd || self.language == LanguageId::Sql(SqlDialect::Clickhouse);
         let mut out = String::from(q);
         for c in name.chars() {
-            if c == q || (c == '\\' && self.language == LanguageId::Sql(SqlDialect::Clickhouse)) {
+            if c == q {
+                out.push(if etcd { '\\' } else { q });
+            } else if c == '\\' && backslash {
                 out.push(c);
             }
             out.push(c);
@@ -257,6 +317,13 @@ impl EngineManifest {
                 Some(ConfigValue::Bool(false)),
                 false,
             ));
+        }
+        if self.tls_files {
+            for (key, label) in TLS_FILES {
+                schema
+                    .fields
+                    .push(field(key, label, FieldKind::Path, false, None, false));
+            }
         }
         schema
     }

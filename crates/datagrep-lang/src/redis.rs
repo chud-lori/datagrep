@@ -171,7 +171,7 @@ fn hex_nibble(b: u8) -> u8 {
     }
 }
 
-fn split(src: &str) -> Vec<StatementSpan> {
+pub(crate) fn split(src: &str) -> Vec<StatementSpan> {
     let bytes = src.as_bytes();
     let len = bytes.len();
     let mut spans = Vec::new();
@@ -309,7 +309,7 @@ fn classify(stmt: &str) -> StatementClass {
     }
 }
 
-fn context_at(src: &str, offset: usize) -> EditContext {
+pub(crate) fn context_at(src: &str, offset: usize) -> EditContext {
     let bytes = src.as_bytes();
     let mut i = 0usize;
     let mut quote: Option<u8> = None;
@@ -378,7 +378,7 @@ fn is_line_start_ws(bytes: &[u8], pos: usize) -> bool {
     true
 }
 
-fn highlight(src: &str) -> Vec<Token> {
+pub(crate) fn highlight(src: &str) -> Vec<Token> {
     let mut out = Vec::new();
     for line_range in line_ranges(src) {
         let line = &src[line_range.clone()];

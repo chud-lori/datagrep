@@ -54,6 +54,8 @@ pub enum LanguageId {
     Cypher,
     PartiQl,
     Cql,
+    // etcdctl-style key/value commands: get, put, del.
+    Etcd,
     // No classifier exists: every statement is gated as a write.
     Unclassified,
 }

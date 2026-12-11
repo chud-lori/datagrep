@@ -2,8 +2,10 @@
 #![warn(missing_debug_implementations)]
 
 pub mod cql;
+pub mod cypher;
 pub mod directives;
 pub mod esdsl;
+pub mod etcd;
 pub mod mongo;
 pub mod redis;
 pub mod sql;
@@ -98,7 +100,9 @@ pub fn language_for(id: LanguageId) -> &'static dyn Language {
         LanguageId::RedisCli => &redis::REDIS,
         LanguageId::EsDsl => &esdsl::ES_DSL,
         LanguageId::Cql => &cql::CQL,
-        LanguageId::Cypher | LanguageId::PartiQl | LanguageId::Unclassified => &fallback::FALLBACK,
+        LanguageId::Cypher => &cypher::CYPHER,
+        LanguageId::Etcd => &etcd::ETCD,
+        LanguageId::PartiQl | LanguageId::Unclassified => &fallback::FALLBACK,
     }
 }
 
@@ -160,6 +164,7 @@ mod tests {
             LanguageId::Cypher,
             LanguageId::PartiQl,
             LanguageId::Cql,
+            LanguageId::Etcd,
             LanguageId::Unclassified,
         ];
         for id in ids {

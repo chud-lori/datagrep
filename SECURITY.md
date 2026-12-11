@@ -90,6 +90,17 @@ those values across the C ABI into the Swift UI.
   only with TLS on: a profile with a password and TLS off fails before anything
   is dialled. A `nextUri` that is not `https` is refused rather than followed
   (`sidecar/engines/trino/tls_test.go`).
+- The Neo4j engine dials the host it was given over Bolt, never a routing table
+  the server hands back. `neo4j+s` and `bolt+s` turn on Go's TLS with the same
+  settings; `+ssc`, which skips verification, is refused when the URL is parsed.
+  A failed handshake is an error, never a plaintext retry
+  (`sidecar/engines/neo4j/tls_test.go`). Plain `bolt` still sends the password
+  unencrypted, so use `+s` across any network you do not control.
+- The etcd engine verifies the server the same way and can present a client
+  certificate (`tls_cert` and `tls_key`, with `tls_ca` to replace the system
+  roots). Naming those files with TLS off is an error, not a silent plaintext
+  connection. The handshake is tried once by itself before gRPC dials, so a
+  certificate failure reports as a TLS error (`sidecar/engines/etcd/tls_test.go`).
 - Read-only mode reports whether it is *server-enforced* or *client-side*
   (`datagrep_api::Enforcement`) rather than claiming a guarantee the server is
   not actually making. On Trino each statement runs in its own
@@ -97,6 +108,16 @@ those values across the C ABI into the Swift UI.
   procedure calls. A table function that passes SQL to another database (for
   example `system.query`) is a read as far as Trino knows, so only the safety
   gate, which never proves such a call is a read, covers it.
+- On Neo4j a read-only connection runs in the server's read access mode, so the
+  server refuses writes, schema changes and writing procedures. The safety gate
+  treats only `MATCH`, `OPTIONAL MATCH`, `WITH`, `UNWIND`, `RETURN`, `EXPLAIN`
+  and a short list of read-only procedures as reads; `PROFILE` runs the
+  statement, so it is not one. `USE` of another database is held to the write
+  rung, like a read of another schema.
+- etcd has no read-only session, so read-only there is client-side: the engine
+  refuses `put` and `del` before sending them, and runs nothing but `get`, `put`
+  and `del`. The profile's key prefix plays the database's part: a `get` whose
+  range reaches outside it is held to the write rung.
 
 **Be clear about TLS, because this is the gap most likely to matter to you:**
 PostgreSQL and MySQL connections are **not encrypted**. The PostgreSQL driver
@@ -118,8 +139,8 @@ supported answer until the drivers grow TLS.
   4 billion". A panic inside an FFI entry point is contained by `catch_unwind`;
   a panic in a driver task can still take a connection down mid-query.
 - The decoders are not fuzzed.
-- Only ClickHouse and Trino have tests proving a plaintext downgrade cannot
-  happen silently.
+- Only ClickHouse, Trino, Neo4j and etcd have tests proving a plaintext
+  downgrade cannot happen silently.
 
 ### 2. A hostile connection URL
 
