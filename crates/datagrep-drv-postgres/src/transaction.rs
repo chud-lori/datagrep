@@ -5,17 +5,21 @@ use datagrep_api::driver::{Cursor, Transaction};
 use datagrep_api::error::DbError;
 use datagrep_api::request::{Op, Request};
 use datagrep_api::value::Value;
+use datagrep_api::SqlDialect;
+use datagrep_lang::sql::classifier;
 
 use crate::actor::{ActorCmd, ExecOutcome};
+use crate::connection::refuse_unsafe_in_read_only;
 use crate::cursor::{AckCursor, PgCursor, SessionOwnership};
 
 pub struct PgTransaction {
     cmd_tx: mpsc::Sender<ActorCmd>,
+    read_only: bool,
 }
 
 impl PgTransaction {
-    pub fn new(cmd_tx: mpsc::Sender<ActorCmd>) -> Self {
-        Self { cmd_tx }
+    pub fn new(cmd_tx: mpsc::Sender<ActorCmd>, read_only: bool) -> Self {
+        Self { cmd_tx, read_only }
     }
 
     fn compile(req: &Request) -> Result<(String, Vec<Value>), DbError> {
@@ -44,6 +48,16 @@ impl PgTransaction {
 impl Transaction for PgTransaction {
     async fn execute(&self, req: Request) -> Result<Box<dyn Cursor>, DbError> {
         let (text, params) = Self::compile(&req)?;
+        refuse_unsafe_in_read_only(&text, self.read_only)?;
+        // The session is only re-pinned between acquires, which a transaction never reaches.
+        if classifier::changes_lexing(&text, SqlDialect::Postgres) {
+            return Err(DbError::Unsupported {
+                feature: format!(
+                    "`{text}` changes how statements are read, which is not allowed inside \
+                     an interactive transaction"
+                ),
+            });
+        }
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(ActorCmd::Execute {

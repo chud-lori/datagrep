@@ -81,6 +81,17 @@ pub fn parse(
                 position: Some(first_line.len() as u32),
             });
         }
+        if datagrep_lang::esdsl::request_path(target).is_none() {
+            return Err(DbError::Query {
+                code: None,
+                message: format!(
+                    "request path `{target}` contains a `.` or `..` segment, an empty segment, \
+                     `#`, a backslash, a control character or an encoded `.`, `/` or `\\`; \
+                     write the path exactly as it should reach the server"
+                ),
+                position: Some(verb.len() as u32),
+            });
+        }
         let (raw_path, query) = split_query(target);
         let path = if raw_path.starts_with('/') {
             raw_path.to_string()

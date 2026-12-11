@@ -274,7 +274,14 @@ public final class QueryHistoryStore: @unchecked Sendable {
 
     public init(directory: URL = QueryHistoryStore.defaultDirectory) {
         self.directory = directory
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        Self.restrictToOwner(directory, mode: 0o700)
+        for file in (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)) ?? [] {
+            Self.restrictToOwner(file, mode: 0o600)
+        }
         self.retentionValue = Self.readRetention(in: directory)
     }
 
@@ -524,6 +531,7 @@ public final class QueryHistoryStore: @unchecked Sendable {
                 text += line + "\n"
             }
             try? text.write(to: url, atomically: true, encoding: .utf8)
+            Self.restrictToOwner(url, mode: 0o600)
         }
         dirtyDays.removeAll()
 
@@ -567,5 +575,11 @@ public final class QueryHistoryStore: @unchecked Sendable {
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? e.encode(r) else { return }
         try? data.write(to: retentionURL(in: dir), options: .atomic)
+        restrictToOwner(retentionURL(in: dir), mode: 0o600)
+    }
+
+    /// History holds query text, so only the owner may read it.
+    private static func restrictToOwner(_ url: URL, mode: Int) {
+        try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
     }
 }

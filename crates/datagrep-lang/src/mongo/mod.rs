@@ -2,7 +2,7 @@ pub mod date;
 pub mod error;
 pub mod parser;
 
-use datagrep_api::LanguageId;
+use datagrep_api::{Document, LanguageId, Value};
 
 pub use error::MongoError;
 pub use parser::{parse, MongoStatement, ParsedMongo};
@@ -146,29 +146,122 @@ fn emit_span(spans: &mut Vec<StatementSpan>, src: &str, start: usize, end: usize
 
 fn classify(stmt: &str) -> StatementClass {
     match parse(stmt) {
-        Ok(ParsedMongo::Chain(c)) => classify_method(&c.method),
-        Ok(ParsedMongo::RawCommand(datagrep_api::Value::Document(doc))) => {
-            match doc.iter().next() {
-                Some((key, _)) => classify_method(key),
-                None => StatementClass::Unknown,
-            }
+        Ok(ParsedMongo::Chain(c)) => classify_chain(&c),
+        Ok(ParsedMongo::RawCommand(Value::Document(doc))) => classify_command(&doc),
+        _ => StatementClass::Unknown,
+    }
+}
+
+const READ_METHODS: &[&str] = &[
+    "find",
+    "findOne",
+    "count",
+    "countDocuments",
+    "estimatedDocumentCount",
+    "distinct",
+];
+
+const READ_COMMANDS: &[&str] = &[
+    "find",
+    "count",
+    "distinct",
+    "listCollections",
+    "listIndexes",
+    "listDatabases",
+    "dbStats",
+    "collStats",
+    "dataSize",
+    "ping",
+    "hello",
+    "isMaster",
+    "buildInfo",
+    "hostInfo",
+    "serverStatus",
+    "connectionStatus",
+];
+
+// Shared with the driver's read-only mode: a method not proven to read is not a read.
+pub fn classify_chain(stmt: &MongoStatement) -> StatementClass {
+    let method = stmt.method.as_str();
+    if listed(READ_METHODS, method) {
+        return StatementClass::Read;
+    }
+    if method.eq_ignore_ascii_case("aggregate") {
+        let writes = stmt.args.iter().any(has_write_stage);
+        return classify_pipeline(stmt.args.first(), writes);
+    }
+    classify_write_name(method)
+}
+
+// Shared with the driver's read-only mode: the command name is the first key, matched exactly.
+pub fn classify_command(doc: &Document) -> StatementClass {
+    let Some((name, body)) = doc.iter().next() else {
+        return StatementClass::Unknown;
+    };
+    if listed(READ_COMMANDS, name) {
+        return StatementClass::Read;
+    }
+    if name.eq_ignore_ascii_case("aggregate") {
+        let writes = doc.iter().any(|(_, v)| has_write_stage(v));
+        return classify_pipeline(doc.get("pipeline"), writes);
+    }
+    if name.eq_ignore_ascii_case("explain") {
+        return match body {
+            Value::Document(inner) => classify_command(inner),
+            _ => StatementClass::Unknown,
+        };
+    }
+    classify_write_name(name)
+}
+
+fn listed(set: &[&str], name: &str) -> bool {
+    set.iter().any(|k| name.eq_ignore_ascii_case(k))
+}
+
+// `$out` and `$merge` write wherever they sit, including `$facet`, `$lookup` and `$unionWith` sub-pipelines.
+fn classify_pipeline(pipeline: Option<&Value>, writes: bool) -> StatementClass {
+    if writes {
+        return StatementClass::Write;
+    }
+    match pipeline {
+        Some(Value::Array(stages)) if stages.iter().all(|s| matches!(s, Value::Document(_))) => {
+            StatementClass::Read
         }
         _ => StatementClass::Unknown,
     }
 }
 
-fn classify_method(method: &str) -> StatementClass {
+fn has_write_stage(value: &Value) -> bool {
+    match value {
+        Value::Document(doc) => doc.iter().any(|(key, v)| {
+            key.eq_ignore_ascii_case("$out")
+                || key.eq_ignore_ascii_case("$merge")
+                || has_write_stage(v)
+        }),
+        Value::Array(items) => items.iter().any(has_write_stage),
+        _ => false,
+    }
+}
+
+fn classify_write_name(name: &str) -> StatementClass {
     let starts = |p: &str| {
-        method
-            .get(..p.len())
+        name.get(..p.len())
             .is_some_and(|h| h.eq_ignore_ascii_case(p))
     };
-    if starts("insert") || starts("update") || starts("delete") {
+    const WRITES: &[&str] = &[
+        "insert",
+        "update",
+        "delete",
+        "replace",
+        "findAndModify",
+        "findOneAnd",
+        "bulkWrite",
+    ];
+    const DDL: &[&str] = &["drop", "create", "collMod", "renameCollection"];
+    if WRITES.iter().any(|p| starts(p)) {
         StatementClass::Write
-    } else if starts("drop") {
+    } else if DDL.iter().any(|p| starts(p)) {
         StatementClass::Ddl
-    } else if starts("find") || starts("aggregate") || starts("count") || starts("distinct") {
-        StatementClass::Read
     } else {
         StatementClass::Unknown
     }
@@ -439,6 +532,60 @@ mod tests {
             StatementClass::Write
         );
         assert_eq!(classify("for (;;) {}"), StatementClass::Unknown);
+    }
+
+    #[test]
+    fn write_stages_make_an_aggregate_a_write_at_any_depth() {
+        for stmt in [
+            r#"db.a.aggregate([{ "$out": "b" }])"#,
+            r#"db.a.aggregate([{ "$merge": { "into": "b" } }])"#,
+            r#"db.a.aggregate([{ "$facet": { "x": [{ "$out": "b" }] } }])"#,
+            r#"db.a.aggregate([{ "$lookup": { "from": "c", "as": "d", "pipeline": [{ "$merge": "b" }] } }])"#,
+            r#"{ aggregate: "a", pipeline: [{ "$unionWith": { "coll": "c", "pipeline": [{ "$out": "b" }] } }], cursor: {} }"#,
+        ] {
+            assert_eq!(classify(stmt), StatementClass::Write, "{stmt}");
+        }
+        assert_eq!(
+            classify(r#"db.a.aggregate({ "$match": {} })"#),
+            StatementClass::Unknown
+        );
+        assert_eq!(classify(r#"db.a.aggregate()"#), StatementClass::Unknown);
+        assert_eq!(
+            classify(r#"{ aggregate: "a", cursor: {} }"#),
+            StatementClass::Unknown
+        );
+        assert_eq!(classify(r#"db.a.aggregate([1])"#), StatementClass::Unknown);
+    }
+
+    #[test]
+    fn commands_and_methods_read_only_when_allowlisted() {
+        for stmt in [
+            r#"{ findandmodify: "a", query: {}, remove: true }"#,
+            r#"{ findAndModify: "a", query: {}, remove: true }"#,
+            r#"{ dropIndexes: "a", index: "*" }"#,
+            r#"{ createIndexes: "a", indexes: [] }"#,
+            r#"{ collMod: "a" }"#,
+            r#"{ bulkWrite: 1, ops: [] }"#,
+            r#"{ renameCollection: "x.a", to: "x.b" }"#,
+            r#"{ shutdown: 1 }"#,
+            r#"{ explain: { delete: "a", deletes: [] } }"#,
+            r#"db.a.findOneAndUpdate({}, {})"#,
+            r#"db.a.findOneAndDelete({})"#,
+            r#"db.a.bulkWrite([])"#,
+            r#"db.a.mapReduce("f", "g")"#,
+        ] {
+            assert_ne!(classify(stmt), StatementClass::Read, "{stmt}");
+        }
+        for stmt in [
+            r#"{ count: "a" }"#,
+            r#"{ listCollections: 1 }"#,
+            r#"{ LISTINDEXES: "a" }"#,
+            r#"{ explain: { find: "a" } }"#,
+            r#"db.a.findOne({})"#,
+            r#"db.a.countDocuments({})"#,
+        ] {
+            assert_eq!(classify(stmt), StatementClass::Read, "{stmt}");
+        }
     }
 
     #[test]

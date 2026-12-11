@@ -371,7 +371,7 @@ pub fn load_style() {
 /// Same filename the macOS app uses, so one `DATAGREP_CONFIG_DIR` serves both.
 fn profiles_db_path() -> PathBuf {
     let dir = crate::store::support_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = crate::store::create_private_dir(&dir);
     dir.join("profiles.sqlite")
 }
 

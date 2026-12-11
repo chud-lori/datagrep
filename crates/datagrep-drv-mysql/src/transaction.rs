@@ -6,18 +6,23 @@ use datagrep_api::error::DbError;
 use datagrep_api::request::{Op, Request};
 
 use crate::actor::{ActorCmd, ExecOutcome};
-use crate::connection::MySqlConnection;
+use crate::connection::{refuse_lifting_read_only, MySqlConnection};
 use crate::cursor::{AckCursor, MySqlCursor};
 use crate::sql::Flavor;
 
 pub struct MySqlTransaction {
     cmd_tx: mpsc::Sender<ActorCmd>,
     flavor: Flavor,
+    read_only: bool,
 }
 
 impl MySqlTransaction {
-    pub fn new(cmd_tx: mpsc::Sender<ActorCmd>, flavor: Flavor) -> Self {
-        Self { cmd_tx, flavor }
+    pub fn new(cmd_tx: mpsc::Sender<ActorCmd>, flavor: Flavor, read_only: bool) -> Self {
+        Self {
+            cmd_tx,
+            flavor,
+            read_only,
+        }
     }
 }
 
@@ -33,6 +38,7 @@ impl Transaction for MySqlTransaction {
             });
         }
         let compiled = MySqlConnection::compile(&req, self.flavor)?;
+        refuse_lifting_read_only(&compiled, self.read_only)?;
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(ActorCmd::Execute {
