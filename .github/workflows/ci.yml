@@ -114,7 +114,7 @@ jobs:
           docker run -d --name clickhouse -p 9000:9000 -p 9440:9440 \
             -v "${tls}:/etc/clickhouse-server/certs:ro" \
             -v "${tls}/tls.xml:/etc/clickhouse-server/config.d/tls.xml:ro" \
-            -e CLICKHOUSE_USER=datagrep -e CLICKHOUSE_PASSWORD="${password}" \
+            -e CLICKHOUSE_USER=datagrep -e CLICKHOUSE_PASSWORD="${password}" -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             clickhouse/clickhouse-server:25.8
           for _ in $(seq 60); do
             if docker exec clickhouse clickhouse-client --user datagrep --password "${password}" -q 'SELECT 1' >/dev/null 2>&1; then

@@ -1,6 +1,7 @@
 #![warn(rust_2018_idioms)]
 #![warn(clippy::all)]
 
+mod breaker;
 mod canceller;
 mod catalog;
 mod connection;

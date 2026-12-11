@@ -55,6 +55,23 @@ impl Link {
     }
 }
 
+// Holds the process for its linger once a connection is gone, so a reconnect does not respawn it.
+impl Drop for Link {
+    fn drop(&mut self) {
+        let linger = self.process.linger();
+        if linger.is_zero() || !self.process.is_alive() {
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let process = self.process.clone();
+            rt.spawn(async move {
+                tokio::time::sleep(linger).await;
+                drop(process);
+            });
+        }
+    }
+}
+
 pub struct SidecarConnection {
     link: Arc<Link>,
     info: ServerInfo,
@@ -110,6 +127,7 @@ impl Connection for SidecarConnection {
                 "timeout_ms": opts.timeout.map(|d| d.as_millis() as u64),
                 "row_limit": opts.row_limit,
                 "read_only_assert": opts.read_only_assert,
+                "fetch_rows": self.caps.default_fetch_rows,
             }),
         );
         let (reply, _) = match opts.timeout {

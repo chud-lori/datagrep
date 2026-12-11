@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as Json};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -13,6 +13,7 @@ use tokio::sync::{oneshot, Notify};
 
 use datagrep_api::error::DbError;
 
+use crate::breaker::Breaker;
 use crate::frame::{read_frame, write_frame, MAX_FRAME};
 use crate::wire::{HelloReply, Incoming, Outgoing, PROTOCOL_MAX, PROTOCOL_MIN};
 
@@ -22,6 +23,11 @@ const TAIL_BYTES: usize = 64 * 1024;
 const TAIL_IN_ERRORS: usize = 1024;
 const LOG_LINES_PER_SEC: u32 = 50;
 const MASK: &str = "••••";
+
+// How a process is ending: only an exit the parent asked for is not a crash.
+const RUNNING: u8 = 0;
+const RELEASED: u8 = 1;
+const KILLED: u8 = 2;
 
 const ENV_ALLOWLIST: &[&str] = &[
     "HOME",
@@ -53,6 +59,8 @@ struct Shared {
     tail: Mutex<String>,
     kill: Notify,
     settled: Notify,
+    ending: AtomicU8,
+    crashes: Option<(Arc<Breaker>, u64)>,
 }
 
 pub(crate) struct Process {
@@ -60,6 +68,7 @@ pub(crate) struct Process {
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     hello: HelloReply,
     next_conn: AtomicU64,
+    linger: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +78,9 @@ pub(crate) struct Spawn {
     pub args: Vec<OsString>,
     pub extra_env: &'static [&'static str],
     pub secrets: Vec<String>,
+    pub linger: Duration,
+    // Where an abnormal exit is counted, under this profile's fingerprint.
+    pub crashes: Option<(Arc<Breaker>, u64)>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -156,6 +168,8 @@ impl Process {
             tail: Mutex::new(String::new()),
             kill: Notify::new(),
             settled: Notify::new(),
+            ending: AtomicU8::new(RUNNING),
+            crashes: spec.crashes,
         });
         let stderr_task = tokio::spawn(drain_stderr(stderr, shared.clone()));
         tokio::spawn(supervise(child, stdout, stderr_task, shared.clone()));
@@ -171,6 +185,7 @@ impl Process {
                 caps: 0,
             },
             next_conn: AtomicU64::new(1),
+            linger: spec.linger,
         };
         let hello = tokio::time::timeout(
             HELLO_TIMEOUT,
@@ -233,7 +248,12 @@ impl Process {
         lock(&self.shared.state).dead.is_none()
     }
 
+    pub(crate) fn linger(&self) -> Duration {
+        self.linger
+    }
+
     pub(crate) fn kill(&self) {
+        self.shared.ending.store(KILLED, Ordering::SeqCst);
         self.shared.kill.notify_one();
     }
 
@@ -296,6 +316,12 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        let _ = self.shared.ending.compare_exchange(
+            RUNNING,
+            RELEASED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
         // Closing stdin is the shutdown request; the kill is the backstop.
         if let Ok(mut stdin) = self.stdin.try_lock() {
             stdin.take();
@@ -366,6 +392,12 @@ async fn supervise(
         message.push_str(&tail);
     }
     tracing::debug!(target: "sidecar", engine = shared.engine, %message, "sidecar ended");
+    // Counted before anyone waiting hears of the exit, so their next connect sees it.
+    if shared.ending.load(Ordering::SeqCst) != RELEASED {
+        if let Some((breaker, fingerprint)) = &shared.crashes {
+            breaker.record(*fingerprint, Instant::now());
+        }
+    }
     shared.fail_all(message);
 }
 
@@ -473,6 +505,8 @@ mod tests {
             tail: Mutex::new(String::new()),
             kill: Notify::new(),
             settled: Notify::new(),
+            ending: AtomicU8::new(RUNNING),
+            crashes: None,
         }
     }
 

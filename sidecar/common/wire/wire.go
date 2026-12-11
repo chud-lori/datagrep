@@ -85,6 +85,8 @@ type ExecuteParams struct {
 	TimeoutMs      *uint64           `json:"timeout_ms"`
 	RowLimit       *uint64           `json:"row_limit"`
 	ReadOnlyAssert bool              `json:"read_only_assert"`
+	// The max_rows the parent's first fetch will ask for; 0 when it does not say.
+	FetchRows uint32 `json:"fetch_rows"`
 }
 
 // ExecuteReply carries cursor 0 for an ack, which has no rows to fetch.
