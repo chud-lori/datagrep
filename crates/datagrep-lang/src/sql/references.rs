@@ -23,6 +23,10 @@ const LIST_ENDS: &[&str] = &[
 const CLICKHOUSE_LIST_ENDS: &[&str] = &["ARRAY", "PREWHERE", "LIMIT"];
 // Each names one table right after it, as in `DESCRIBE db.t` or `x IN db.t`.
 const CLICKHOUSE_TABLE_NEXT: &[&str] = &["DESCRIBE", "DESC", "EXISTS", "IN"];
+// Opening a statement, each can name one table, as in MySQL's `EXPLAIN db.t`.
+const LEADING_TABLE_NEXT: &[&str] = &["EXPLAIN", "DESCRIBE", "DESC"];
+// In `SHOW COLUMNS FROM t FROM db` the first FROM names a table and the second a database.
+const SHOW_OF_TABLE: &[&str] = &["COLUMNS", "FIELDS", "INDEX", "INDEXES", "INDICES", "KEYS"];
 
 #[derive(Debug)]
 enum Lexeme<'a> {
@@ -75,6 +79,11 @@ fn databases(stmt: &str, dialect: SqlDialect) -> Vec<String> {
             out.extend(db.name());
         }
     }
+    if let Some(first) = lexemes.first() {
+        if first.is_word(&["SHOW"]) || (clickhouse && first.is_word(&["EXISTS"])) {
+            out.extend(metadata_databases(&lexemes));
+        }
+    }
 
     let mut in_list = false;
     let mut expect_table = false;
@@ -91,6 +100,7 @@ fn databases(stmt: &str, dialect: SqlDialect) -> Vec<String> {
                 in_list = true;
                 expect_table = true;
             }
+            l if i == 0 && l.is_word(LEADING_TABLE_NEXT) => expect_table = true,
             l if clickhouse && l.is_word(CLICKHOUSE_TABLE_NEXT) => expect_table = true,
             l if l.is_word(LIST_ENDS) || (clickhouse && l.is_word(CLICKHOUSE_LIST_ENDS)) => {
                 in_list = false
@@ -105,6 +115,41 @@ fn databases(stmt: &str, dialect: SqlDialect) -> Vec<String> {
             {
                 out.push(db);
             }
+        }
+    }
+    out
+}
+
+// SHOW and ClickHouse EXISTS name a database without a dot, as in `SHOW TABLES FROM db` or `EXISTS DATABASE db`.
+fn metadata_databases(lexemes: &[Lexeme<'_>]) -> Vec<String> {
+    let end = lexemes
+        .iter()
+        .position(|l| l.is_word(&["WHERE"]))
+        .unwrap_or(lexemes.len());
+    let head = &lexemes[..end];
+    let from_in = |l: &Lexeme<'_>| l.is_word(&["FROM", "IN"]);
+    let mut table_first = head
+        .iter()
+        .take_while(|l| !from_in(l))
+        .any(|l| l.is_word(SHOW_OF_TABLE));
+    let mut out = Vec::new();
+    for (i, lexeme) in head.iter().enumerate() {
+        let dotted = |j: usize| matches!(head.get(j + 1), Some(Lexeme::Dot));
+        if dotted(i) {
+            out.extend(lexeme.name());
+        }
+        if from_in(lexeme) && !std::mem::take(&mut table_first) && !dotted(i + 1) {
+            // `SHOW BINLOG EVENTS FROM 4` takes a position, and no bare database name is all digits.
+            let bare = head
+                .get(i + 1)
+                .filter(|l| !matches!(l, Lexeme::Word(w) if w.bytes().all(|b| b.is_ascii_digit())));
+            out.extend(bare.and_then(Lexeme::name));
+        }
+        if lexeme.is_word(&["DATABASE", "SCHEMA"]) {
+            let db = head[i + 1..]
+                .iter()
+                .find(|l| !l.is_word(&["IF", "NOT", "EXISTS"]));
+            out.extend(db.and_then(Lexeme::name));
         }
     }
     out
@@ -207,6 +252,55 @@ mod tests {
     }
 
     #[test]
+    fn metadata_statements_name_a_database_without_a_dot() {
+        for stmt in [
+            "SHOW TABLES FROM prod",
+            "SHOW FULL TABLES IN `prod` LIKE 'u%'",
+            "SHOW TABLE STATUS FROM prod",
+            "SHOW OPEN TABLES IN prod",
+            "SHOW TRIGGERS FROM prod",
+            "SHOW EVENTS IN prod",
+            "SHOW COLUMNS FROM t FROM prod",
+            "SHOW FULL FIELDS IN t IN prod",
+            "SHOW INDEX FROM t IN prod",
+            "SHOW KEYS IN prod.t",
+            "SHOW CREATE DATABASE prod",
+            "SHOW CREATE SCHEMA IF NOT EXISTS prod",
+            "SHOW CREATE VIEW prod.v",
+            "SHOW CREATE PROCEDURE prod.p",
+            "SHOW CREATE TRIGGER `prod`.tr",
+            "EXPLAIN prod.users",
+            "DESCRIBE prod.users",
+        ] {
+            assert_eq!(foreign(stmt), ["prod"], "{stmt}");
+        }
+    }
+
+    #[test]
+    fn metadata_statements_in_the_current_database_stay_local() {
+        for stmt in [
+            "SHOW TABLES",
+            "SHOW TABLES FROM staging",
+            "SHOW TABLES FROM information_schema",
+            "SHOW COLUMNS FROM users",
+            "SHOW INDEX IN users IN staging",
+            "SHOW TABLES FROM staging WHERE Tables_in_staging IN ('a', 'b')",
+            "SHOW CREATE TABLE users",
+            "SHOW DATABASES",
+            "SHOW BINLOG EVENTS IN 'binlog.000001' FROM 4 LIMIT 2",
+            "EXPLAIN SELECT u.id FROM users u",
+        ] {
+            assert!(foreign(stmt).is_empty(), "{stmt}");
+        }
+        assert_eq!(foreign("SHOW TABLES FROM keys"), ["keys"]);
+        assert_eq!(foreign("SHOW TABLES FROM `123`"), ["123"]);
+        assert_eq!(
+            foreign("SHOW TABLES WHERE Tables_in_staging IN (SELECT name FROM prod.t)"),
+            ["prod"]
+        );
+    }
+
+    #[test]
     fn columns_and_aliases_are_not_databases() {
         assert!(
             foreign("SELECT u.id, o.total FROM users u JOIN orders o ON u.id = o.uid").is_empty()
@@ -268,6 +362,40 @@ mod tests {
             clickhouse("SELECT * FROM t WHERE id IN (SELECT id FROM prod.u)"),
             ["prod"]
         );
+    }
+
+    #[test]
+    fn clickhouse_metadata_statements_name_a_database_without_a_dot() {
+        for stmt in [
+            "SHOW TABLES FROM prod",
+            "SHOW FULL TABLES IN \"prod\" LIKE '%'",
+            "SHOW DICTIONARIES FROM prod",
+            "SHOW COLUMNS FROM t FROM prod",
+            "SHOW INDICES IN t IN prod",
+            "SHOW CREATE DATABASE prod",
+            "SHOW DATABASE prod",
+            "SHOW CREATE prod.t",
+            "SHOW TABLE prod.t",
+            "SHOW CREATE VIEW prod.v",
+            "SHOW DICTIONARY prod.d",
+            "SHOW ROW POLICIES ON prod.t",
+            "EXISTS DATABASE prod",
+            "EXISTS DICTIONARY prod.d",
+            "EXISTS VIEW `prod`.v",
+        ] {
+            assert_eq!(clickhouse(stmt), ["prod"], "{stmt}");
+        }
+        for stmt in [
+            "SHOW TABLES FROM staging",
+            "SHOW TABLES FROM system",
+            "SHOW COLUMNS FROM events",
+            "SHOW CREATE DATABASE staging",
+            "EXISTS DATABASE staging",
+            "EXISTS DICTIONARY d",
+        ] {
+            assert!(clickhouse(stmt).is_empty(), "{stmt}");
+        }
+        assert_eq!(clickhouse("SHOW TABLES FROM Staging"), ["Staging"]);
     }
 
     #[test]

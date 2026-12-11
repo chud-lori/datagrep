@@ -174,6 +174,10 @@ async fn a_clickhouse_read_of_another_database_never_reaches_the_sidecar() {
         "SELECT * FROM prod.events",
         "SELECT * FROM events e JOIN `prod`.users u ON e.uid = u.id",
         "SELECT count() FROM events WHERE uid IN prod.banned",
+        "SHOW TABLES FROM prod",
+        "SHOW COLUMNS FROM events FROM prod",
+        "SHOW CREATE DATABASE prod",
+        "EXISTS DATABASE prod",
     ] {
         match lease.execute(Request::native(stmt)).await {
             Err(DbError::Safety { requirement, .. }) => {
