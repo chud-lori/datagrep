@@ -351,10 +351,16 @@ impl SafetyGate {
         let Some(current) = &self.database else {
             return false;
         };
+        let schema = self.schema.as_deref();
         match self.language {
             LanguageId::Sql(SqlDialect::Trino) => {
-                let schema = self.schema.as_deref();
                 !references::foreign_namespaces(stmt, current, schema).is_empty()
+            }
+            LanguageId::Sql(SqlDialect::Snowflake) => {
+                !references::foreign_snowflake_namespaces(stmt, current, schema).is_empty()
+            }
+            LanguageId::Sql(SqlDialect::Bigquery) => {
+                !references::foreign_datasets(stmt, current, schema).is_empty()
             }
             LanguageId::Sql(dialect) => {
                 !references::foreign_databases(stmt, dialect, current).is_empty()
@@ -757,6 +763,49 @@ mod tests {
             "get app/a app0",
         ] {
             assert!(gate.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
+    }
+
+    #[test]
+    fn a_snowflake_or_bigquery_read_outside_the_profile_is_held_to_the_write_rung() {
+        let gate = |dialect, database: &str, schema: &str| {
+            SafetyGate::with_schema(
+                ProfileId(1),
+                "staging",
+                LanguageId::Sql(dialect),
+                Some(Arc::from(database)),
+                Some(Arc::from(schema)),
+                SafetyLevel::WarnWrites,
+            )
+        };
+        let snowflake = gate(SqlDialect::Snowflake, "analytics", "public");
+        for stmt in [
+            "select * from prod.public.t",
+            "select * from prod..t",
+            "select * from raw.t",
+            "show tables in database prod",
+            "show tables in account",
+        ] {
+            assert!(snowflake.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in [
+            "select * from t",
+            "select * from ANALYTICS.PUBLIC.t",
+            "show tables",
+        ] {
+            assert!(snowflake.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
+        let bigquery = gate(SqlDialect::Bigquery, "my-project", "sales");
+        for stmt in [
+            "select * from other-project.sales.t",
+            "select * from `other-project.sales.t`",
+            "select * from hr.t",
+            "select * from `region-us`.INFORMATION_SCHEMA.JOBS",
+        ] {
+            assert!(bigquery.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in ["select * from t", "select * from `my-project.sales.t`"] {
+            assert!(bigquery.admit(&native(stmt)).is_ok(), "{stmt}");
         }
     }
 

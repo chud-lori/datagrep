@@ -406,6 +406,7 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "bigquery",
                 "cassandra",
                 "clickhouse",
                 "elasticsearch",
@@ -416,6 +417,7 @@ mod tests {
                 "oracle",
                 "postgres",
                 "redis",
+                "snowflake",
                 "sqlite",
                 "trino"
             ]

@@ -22,8 +22,8 @@ pub use cursor::SidecarCursor;
 pub use driver::{is_installed, parse_url, SidecarDriver};
 pub use install::{install, installable};
 pub use manifest::{
-    manifest, manifest_for_url, EngineManifest, CASSANDRA, CLICKHOUSE, ENGINES, ETCD, NEO4J,
-    ORACLE, TRINO,
+    manifest, manifest_for_url, EngineManifest, BIGQUERY, CASSANDRA, CLICKHOUSE, ENGINES, ETCD,
+    NEO4J, ORACLE, SNOWFLAKE, TRINO,
 };
 pub use transaction::SidecarTransaction;
 pub use tunnel::{Dial, DialFuture, Duplex, TunnelRoute, TUNNEL_KEY};

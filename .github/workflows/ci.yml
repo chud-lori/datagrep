@@ -463,6 +463,49 @@ jobs:
       - name: Rust sidecar crate against etcd
         run: cargo test -p datagrep-drv-sidecar --test etcd -- --nocapture
 
+  bigquery-sidecar:
+    name: BigQuery sidecar (emulator)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Go (version from sidecar/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # The emulator speaks plain HTTP without credentials; the engine reaches it only through a loopback BIGQUERY_EMULATOR_HOST.
+      - name: Start the BigQuery emulator
+        run: |
+          docker run -d --name bigquery -p 9050:9050 ghcr.io/goccy/bigquery-emulator:0.8.1 \
+            --project=datagrep --dataset=sales
+          for _ in $(seq 60); do
+            if curl -sf http://127.0.0.1:9050/bigquery/v2/projects/datagrep/datasets >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          echo "DATAGREP_BIGQUERY=127.0.0.1:9050 datagrep" >> "${GITHUB_ENV}"
+
+      - name: Build the download-only sidecars
+        run: |
+          packaging/build-sidecars.sh --downloads linux/amd64
+          echo "DATAGREP_SIDECAR_DIR=${PWD}/dist/.sidecars/download/linux-amd64" >> "${GITHUB_ENV}"
+
+      - name: Go engine against the emulator
+        run: go -C sidecar test -race -count=1 ./engines/bigquery/
+
+      - name: Rust sidecar crate against the emulator
+        run: cargo test -p datagrep-drv-sidecar --test bigquery -- --nocapture
+
   macos-app:
     name: swift build (macos-14)
     # macos-14 ships Swift 5.10; Package.swift needs tools 6.1, which is on macos-15.

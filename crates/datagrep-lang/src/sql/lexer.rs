@@ -32,6 +32,7 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
     let mut code_start = 0usize;
     let mut i = 0usize;
     let mysql_like = matches!(dialect, SqlDialect::Mysql | SqlDialect::Clickhouse);
+    let bigquery = dialect == SqlDialect::Bigquery;
 
     macro_rules! flush_code {
         ($end:expr) => {
@@ -44,9 +45,17 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
     while i < len {
         let b = bytes[i];
         match b {
+            b'\'' | b'"' if bigquery => {
+                flush_code!(i);
+                let end = scan_bigquery_string(bytes, i);
+                chunks.push(Chunk::Quoted(i..end, QuoteKind::SingleString));
+                i = end;
+                code_start = i;
+            }
             b'\'' => {
                 flush_code!(i);
                 let backslash_escapes = mysql_like
+                    || dialect == SqlDialect::Snowflake
                     || (dialect == SqlDialect::Postgres && is_escape_string_prefix(bytes, i));
                 let end = scan_simple_quoted(bytes, i, b'\'', backslash_escapes);
                 chunks.push(Chunk::Quoted(i..end, QuoteKind::SingleString));
@@ -60,9 +69,11 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
                 i = end;
                 code_start = i;
             }
-            b'`' if mysql_like || dialect == SqlDialect::Sqlite => {
+            b'`' if mysql_like || bigquery || dialect == SqlDialect::Sqlite => {
                 flush_code!(i);
-                let end = scan_simple_quoted(bytes, i, b'`', dialect == SqlDialect::Clickhouse);
+                let backslash_escapes =
+                    matches!(dialect, SqlDialect::Clickhouse | SqlDialect::Bigquery);
+                let end = scan_simple_quoted(bytes, i, b'`', backslash_escapes);
                 chunks.push(Chunk::Quoted(i..end, QuoteKind::Backtick));
                 i = end;
                 code_start = i;
@@ -81,7 +92,14 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
                 i = end;
                 code_start = i;
             }
-            b'#' if mysql_like => {
+            b'/' if dialect == SqlDialect::Snowflake && bytes.get(i + 1) == Some(&b'/') => {
+                flush_code!(i);
+                let end = scan_line_comment(bytes, i);
+                chunks.push(Chunk::Comment(i..end));
+                i = end;
+                code_start = i;
+            }
+            b'#' if mysql_like || bigquery => {
                 flush_code!(i);
                 let end = scan_line_comment(bytes, i);
                 chunks.push(Chunk::Comment(i..end));
@@ -94,6 +112,17 @@ pub fn lex_chunks(src: &str, dialect: SqlDialect) -> Vec<Chunk> {
                 let end = scan_block_comment(bytes, i, nest);
                 chunks.push(Chunk::Comment(i..end));
                 i = end;
+                code_start = i;
+            }
+            // Snowflake's `$$ ... $$` takes no tag; `$name` is a session variable.
+            b'$' if dialect == SqlDialect::Snowflake
+                && bytes.get(i + 1) == Some(&b'$')
+                && !continues_identifier(bytes, i) =>
+            {
+                flush_code!(i);
+                let (_, close_end) = try_scan_dollar_quote(bytes, i).unwrap_or((i + 2, len));
+                chunks.push(Chunk::Quoted(i..close_end, QuoteKind::DollarQuote));
+                i = close_end;
                 code_start = i;
             }
             b'$' if dialect == SqlDialect::Postgres && !continues_identifier(bytes, i) => {
@@ -131,6 +160,33 @@ fn scan_simple_quoted(bytes: &[u8], start: usize, quote: u8, backslash_escapes: 
         i += 1;
     }
     i
+}
+
+// GoogleSQL strings: `'`, `"` or a tripled quote, each with backslash escapes and no doubled quote.
+fn scan_bigquery_string(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    if bytes.get(start + 1) != Some(&quote) || bytes.get(start + 2) != Some(&quote) {
+        let mut i = start + 1;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b if b == quote => return i + 1,
+                _ => i += 1,
+            }
+        }
+        return bytes.len();
+    }
+    let mut i = start + 3;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+        } else if bytes[i..].starts_with(&[quote; 3]) {
+            return i + 3;
+        } else {
+            i += 1;
+        }
+    }
+    bytes.len()
 }
 
 // Postgres `E'...'`: the `E` must stand alone, or `SOME'x'` would count.
@@ -431,6 +487,34 @@ mod tests {
         assert_eq!(
             chunks.last().unwrap(),
             &Chunk::Quoted(7..src.len(), QuoteKind::SingleString)
+        );
+    }
+
+    #[test]
+    fn snowflake_strings_escape_with_backslashes_and_comments_take_slashes() {
+        let src = r"select 'a\'', 1 // ', 2";
+        assert_eq!(code(src, SqlDialect::Snowflake), vec![0..7, 12..16]);
+        let dollar = "select $$it's$$, x$$y, $1 from t";
+        assert_eq!(
+            code(dollar, SqlDialect::Snowflake),
+            vec![0..7, 15..dollar.len()]
+        );
+        assert_eq!(code("select 4 // 2", SqlDialect::Trino), vec![0..13]);
+    }
+
+    #[test]
+    fn bigquery_quotes_both_ways_with_triples_and_hash_comments() {
+        let src = r#"select "a\"b", 'c' # ', x"#;
+        assert_eq!(code(src, SqlDialect::Bigquery), vec![0..7, 13..15, 18..19]);
+        let triple = "select '''it's ''' , x";
+        assert_eq!(
+            code(triple, SqlDialect::Bigquery),
+            vec![0..7, 18..triple.len()]
+        );
+        let ident = r"select * from `my-project.ds\``.t";
+        assert_eq!(
+            code(ident, SqlDialect::Bigquery),
+            vec![0..14, 31..ident.len()]
         );
     }
 }

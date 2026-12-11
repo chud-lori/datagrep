@@ -38,16 +38,16 @@ jobs:
       # The app and CLI run a downloaded engine only if its SHA-256 matches the pin compiled in here.
       - name: Build engine sidecars and pin their hashes
         run: |
-          bash packaging/build-sidecars.sh darwin/arm64 darwin/amd64
-          pins="$(bash packaging/engine-pins.sh macos-arm64 dist/.sidecars/darwin-arm64)
-          $(bash packaging/engine-pins.sh macos-x86_64 dist/.sidecars/darwin-amd64)"
+          bash packaging/build-sidecars.sh --downloads darwin/arm64 darwin/amd64
+          pins="$(bash packaging/engine-pins.sh macos-arm64 dist/.sidecars/darwin-arm64 dist/.sidecars/download/darwin-arm64)
+          $(bash packaging/engine-pins.sh macos-x86_64 dist/.sidecars/darwin-amd64 dist/.sidecars/download/darwin-amd64)"
           echo "DATAGREP_ENGINE_PINS=$(echo "$pins" | tr "\n" " ")" >> "$GITHUB_ENV"
           echo "$pins"
           shopt -s nullglob
-          for sidecar in dist/.sidecars/darwin-arm64/datagrep-sidecar-*; do
+          for sidecar in dist/.sidecars/darwin-arm64/datagrep-sidecar-* dist/.sidecars/download/darwin-arm64/datagrep-sidecar-*; do
             cp "$sidecar" "dist/$(basename "$sidecar")-macos-arm64"
           done
-          for sidecar in dist/.sidecars/darwin-amd64/datagrep-sidecar-*; do
+          for sidecar in dist/.sidecars/darwin-amd64/datagrep-sidecar-* dist/.sidecars/download/darwin-amd64/datagrep-sidecar-*; do
             cp "$sidecar" "dist/$(basename "$sidecar")-macos-x86_64"
           done
 
@@ -157,9 +157,9 @@ jobs:
       - name: Build engine sidecars and pin their hashes
         run: |
           goarch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
-          bash packaging/build-sidecars.sh "linux/$goarch"
+          bash packaging/build-sidecars.sh --downloads "linux/$goarch"
           platform="${{ matrix.asset }}"
-          pins="$(bash packaging/engine-pins.sh "${platform#datagrep-}" "dist/.sidecars/linux-$goarch")"
+          pins="$(bash packaging/engine-pins.sh "${platform#datagrep-}" "dist/.sidecars/linux-$goarch" "dist/.sidecars/download/linux-$goarch")"
           echo "DATAGREP_ENGINE_PINS=$(echo "$pins" | tr "\n" " ")" >> "$GITHUB_ENV"
           echo "$pins"
 
@@ -181,7 +181,7 @@ jobs:
           shopt -s nullglob
           platform="${{ matrix.asset }}"
           cd dist
-          for sidecar in .sidecars/linux-*/datagrep-sidecar-*; do
+          for sidecar in .sidecars/linux-*/datagrep-sidecar-* .sidecars/download/linux-*/datagrep-sidecar-*; do
             asset="$(basename "$sidecar")-${platform#datagrep-}"
             cp "$sidecar" "$asset"
             sha256sum "$asset" > "$asset.sha256"

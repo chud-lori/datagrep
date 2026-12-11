@@ -33,6 +33,12 @@ pub static CLICKHOUSE: SqlLanguage = SqlLanguage {
 pub static TRINO: SqlLanguage = SqlLanguage {
     dialect: SqlDialect::Trino,
 };
+pub static SNOWFLAKE: SqlLanguage = SqlLanguage {
+    dialect: SqlDialect::Snowflake,
+};
+pub static BIGQUERY: SqlLanguage = SqlLanguage {
+    dialect: SqlDialect::Bigquery,
+};
 
 impl Language for SqlLanguage {
     fn id(&self) -> LanguageId {

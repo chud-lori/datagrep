@@ -34,6 +34,8 @@ var (
 	LanguageCql          = json.RawMessage(`"Cql"`)
 	LanguageCypher       = json.RawMessage(`"Cypher"`)
 	LanguageEtcd         = json.RawMessage(`"Etcd"`)
+	LanguageSnowflake    = json.RawMessage(`{"Sql":"Snowflake"}`)
+	LanguageBigquery     = json.RawMessage(`{"Sql":"Bigquery"}`)
 )
 
 // Request has no ID only for "cancel", which is never answered.
