@@ -110,6 +110,37 @@ async fn read_only_refuses_switching_query_only_back_off() {
 }
 
 #[tokio::test]
+async fn read_only_refuses_grid_edits_before_the_engine() {
+    let conn = common::connect_memory().await;
+    conn.execute(Request::native(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER)",
+    ))
+    .await
+    .expect("create table failed");
+    conn.set_read_only(true)
+        .await
+        .expect("set_read_only failed");
+
+    let edit = datagrep_api::MutationBatch {
+        mutations: vec![datagrep_api::Mutation::Insert {
+            path: datagrep_api::ObjectPath::new(vec!["t".into()]),
+            doc: datagrep_api::Value::Document(std::sync::Arc::new(
+                datagrep_api::Document::from_fields(vec![(
+                    "id".into(),
+                    datagrep_api::Value::I64(1),
+                )]),
+            )),
+        }],
+    };
+    let err = expect_err(
+        conn.execute(Request::Op(datagrep_api::Op::Mutate(edit)))
+            .await,
+        "a grid edit must be refused in read-only mode",
+    );
+    assert!(matches!(err, DbError::Unsupported { .. }), "got {err:?}");
+}
+
+#[tokio::test]
 async fn read_only_connection_config_starts_enforced() {
     let dir = std::env::temp_dir().join(format!("datagrep-sqlite-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mkdir failed");

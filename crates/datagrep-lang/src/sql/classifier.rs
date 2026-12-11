@@ -168,6 +168,9 @@ pub fn unsafe_in_read_only(script: &str, dialect: SqlDialect) -> bool {
             read_write || mentions(words, READ_ONLY_SETTINGS)
         } else if is(first, "START") || is(first, "BEGIN") {
             read_write
+        } else if is(first, "XA") {
+            // The MySQL driver runs read-only calls inside an XA branch a user XA statement could close.
+            true
         } else {
             is(first, "PRAGMA") && mentions(words, &["query_only"])
         }
@@ -875,6 +878,8 @@ mod tests {
             "/*!80000 SET SESSION TRANSACTION READ WRITE */",
             "PREPARE s FROM 'SET SESSION TRANSACTION READ WRITE'",
             "EXECUTE IMMEDIATE 'SET SESSION TRANSACTION READ WRITE'",
+            "XA END 'datagrep-read-only'",
+            "SELECT 1; xa rollback 'datagrep-read-only'",
         ] {
             assert!(mysql(stmt), "{stmt}");
         }

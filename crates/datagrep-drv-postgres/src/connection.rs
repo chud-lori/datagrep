@@ -37,6 +37,16 @@ pub(crate) fn refuse_unsafe_in_read_only(text: &str, read_only: bool) -> Result<
     Ok(())
 }
 
+// The edit path opens its transaction READ WRITE explicitly, which overrides the session's read-only default.
+pub(crate) fn refuse_edit_in_read_only(read_only: bool) -> Result<(), DbError> {
+    if read_only {
+        return Err(DbError::Unsupported {
+            feature: "editing rows on a read-only connection, so the edit is refused".into(),
+        });
+    }
+    Ok(())
+}
+
 fn request_kind(req: &Request) -> &'static str {
     match req {
         Request::Native { .. } => "native",
@@ -97,7 +107,8 @@ impl PgConnection {
         let stmt = session.prepare(&text).await.map_err(map_pg_error)?;
         let is_select_ish = !stmt.columns().is_empty();
 
-        if !is_select_ish {
+        // In a READ ONLY transaction block a routine can neither COMMIT nor make its own transaction writable.
+        if !is_select_ish && !self.pool.read_only() {
             let bound: Vec<PgParam<'_>> = params.iter().map(PgParam).collect();
             let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = bound
                 .iter()
@@ -120,7 +131,13 @@ impl PgConnection {
             .map_err(|_| DbError::Closed)?;
         match reply_rx.await.map_err(|_| DbError::Closed)?? {
             ExecOutcome::Ack { affected } => {
-                Self::rollback(&cmd_tx).await;
+                // Only a read-only session gets here, so the commit can keep a SET but no write.
+                let (reply_tx, reply_rx) = oneshot::channel();
+                cmd_tx
+                    .send(ActorCmd::Commit { reply: reply_tx })
+                    .await
+                    .map_err(|_| DbError::Closed)?;
+                reply_rx.await.map_err(|_| DbError::Closed)??;
                 Ok(Box::new(AckCursor::new(affected)))
             }
             ExecOutcome::Cursor { portal_id, schema } => Ok(Box::new(PgCursor::new(
@@ -133,6 +150,7 @@ impl PgConnection {
     }
 
     async fn execute_mutate(&self, batch: &MutationBatch) -> Result<Box<dyn Cursor>, DbError> {
+        refuse_edit_in_read_only(self.pool.read_only())?;
         if batch.mutations.is_empty() {
             return Ok(Box::new(AckCursor::new(0)));
         }
@@ -245,7 +263,7 @@ impl Connection for PgConnection {
     async fn begin(&self, opts: TxOpts) -> Result<Box<dyn Transaction>, DbError> {
         let cmd_tx = actor::spawn(
             self.pool.acquire().await?.into_guard(),
-            opts.read_only,
+            opts.read_only || self.pool.read_only(),
             opts.isolation,
         );
         Ok(Box::new(PgTransaction::new(cmd_tx, self.pool.read_only())))

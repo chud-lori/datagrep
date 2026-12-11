@@ -578,6 +578,103 @@ async fn set_read_only_is_server_enforced() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a live server: set DATAGREP_TEST_MYSQL"]
+async fn a_routine_cannot_lift_read_only_from_inside() {
+    let conn = connect().await;
+    let db = "dgit_ro_call";
+    run_ddl(&*conn, &format!("DROP DATABASE IF EXISTS {db}")).await;
+    run_ddl(&*conn, &format!("CREATE DATABASE {db}")).await;
+    run_ddl(&*conn, &format!("CREATE TABLE {db}.t (n INT)")).await;
+    run_ddl(
+        &*conn,
+        &format!(
+            "DELIMITER //\n\
+             CREATE PROCEDURE {db}.lift() BEGIN SET SESSION TRANSACTION READ WRITE; END //\n\
+             CREATE PROCEDURE {db}.lift_write() BEGIN SET SESSION TRANSACTION READ WRITE; \
+             INSERT INTO {db}.t VALUES (1); END //\n\
+             CREATE PROCEDURE {db}.lift_commit_write() BEGIN SET SESSION TRANSACTION READ WRITE; \
+             COMMIT; INSERT INTO {db}.t VALUES (2); END //\n\
+             CREATE PROCEDURE {db}.report() BEGIN SELECT COUNT(*) FROM {db}.t; END //\n\
+             DELIMITER ;"
+        ),
+    )
+    .await;
+
+    conn.set_read_only(true).await.expect("set read only");
+    for call in ["lift_write", "lift_commit_write"] {
+        let outcome = conn.execute(native(format!("CALL {db}.{call}()"))).await;
+        let failed = match outcome {
+            Err(_) => true,
+            Ok(mut cur) => cur.next_batch(FetchHint::default()).await.is_err(),
+        };
+        assert!(failed, "{call} must not write on a read-only session");
+    }
+    run_ddl(&*conn, &format!("CALL {db}.lift()")).await;
+    let rows = collect_rows(&*conn, native("SELECT @@session.transaction_read_only")).await;
+    assert_eq!(rows, vec![vec![Value::I64(1)]], "read-only is re-applied");
+    let rows = collect_rows(&*conn, native(format!("CALL {db}.report()"))).await;
+    assert_eq!(
+        rows,
+        vec![vec![Value::I64(0)]],
+        "a reading procedure still runs"
+    );
+
+    conn.set_read_only(false).await.expect("set read write");
+    run_ddl(&*conn, &format!("DROP DATABASE {db}")).await;
+    conn.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a live server: set DATAGREP_TEST_MYSQL"]
+async fn read_only_refuses_grid_edits_and_writable_transactions() {
+    let conn = connect().await;
+    let db = "dgit_ro_edit";
+    run_ddl(&*conn, &format!("DROP DATABASE IF EXISTS {db}")).await;
+    run_ddl(&*conn, &format!("CREATE DATABASE {db}")).await;
+    run_ddl(
+        &*conn,
+        &format!("CREATE TABLE {db}.t (id INT PRIMARY KEY, n INT)"),
+    )
+    .await;
+    run_ddl(&*conn, &format!("INSERT INTO {db}.t VALUES (1, 0)")).await;
+    conn.set_read_only(true).await.expect("set read only");
+
+    let edit = datagrep_api::MutationBatch {
+        mutations: vec![datagrep_api::Mutation::Update {
+            path: ObjectPath::new(vec![Arc::from(db), Arc::from("t")]),
+            key: vec![(datagrep_api::FieldPath::field("id"), Value::I64(1))],
+            sets: vec![(datagrep_api::FieldPath::field("n"), Value::I64(1))],
+            expect: vec![],
+        }],
+    };
+    assert!(
+        matches!(
+            conn.execute(Request::Op(Op::Mutate(edit))).await,
+            Err(DbError::Unsupported { .. })
+        ),
+        "a grid edit must be refused before it reaches the server"
+    );
+
+    let written = match conn.begin(datagrep_api::TxOpts::default()).await {
+        Err(_) => false,
+        Ok(tx) => match tx.execute(native(format!("UPDATE {db}.t SET n = 2"))).await {
+            Err(_) => false,
+            Ok(_) => tx.commit().await.is_ok(),
+        },
+    };
+    assert!(
+        !written,
+        "a transaction wrote through a read-only connection"
+    );
+
+    conn.set_read_only(false).await.expect("set read write");
+    let rows = collect_rows(&*conn, native(format!("SELECT n FROM {db}.t"))).await;
+    assert_eq!(rows, vec![vec![Value::I64(0)]], "nothing was written");
+    run_ddl(&*conn, &format!("DROP DATABASE {db}")).await;
+    conn.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a live server: set DATAGREP_TEST_MYSQL"]
 async fn explain_and_explain_analyze_respect_capability() {
     let conn = connect().await;
     let explain = Request::Op(Op::Explain {

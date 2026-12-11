@@ -60,7 +60,16 @@ pub enum ActorCmd {
 enum Mode {
     Simple,
     Transaction,
+    Contained,
 }
+
+// A routine cannot COMMIT out of an active XA branch, and only the session read-only setting outlives its rollback.
+const CONTAIN_START: &str = "XA START 'datagrep-read-only'";
+const CONTAIN_END: &[&str] = &[
+    "XA END 'datagrep-read-only'",
+    "XA ROLLBACK 'datagrep-read-only'",
+    "SET SESSION TRANSACTION READ ONLY",
+];
 
 pub fn spawn_simple(
     guard: OwnedMutexGuard<Option<Conn>>,
@@ -78,6 +87,13 @@ pub fn spawn_transaction(
     spawn(guard, flavor, Mode::Transaction, isolation, read_only)
 }
 
+pub fn spawn_contained(
+    guard: OwnedMutexGuard<Option<Conn>>,
+    flavor: Flavor,
+) -> mpsc::Sender<ActorCmd> {
+    spawn(guard, flavor, Mode::Contained, None, true)
+}
+
 fn spawn(
     mut guard: OwnedMutexGuard<Option<Conn>>,
     flavor: Flavor,
@@ -92,15 +108,21 @@ fn spawn(
             return;
         };
 
-        if mode == Mode::Transaction {
-            if let Err(e) = open_transaction(conn, isolation, read_only).await {
-                let recoverable = e.is_recoverable();
-                drain_replying(&mut rx, &e).await;
-                if !recoverable {
-                    guard.take(); // poison: evict the Conn entirely
-                }
-                return;
+        let opened = match mode {
+            Mode::Simple => Ok(()),
+            Mode::Transaction => open_transaction(conn, isolation, read_only).await,
+            Mode::Contained => conn
+                .query_drop(CONTAIN_START)
+                .await
+                .map_err(map_mysql_error),
+        };
+        if let Err(e) = opened {
+            let recoverable = e.is_recoverable();
+            drain_replying(&mut rx, &e).await;
+            if !recoverable {
+                guard.take(); // poison: evict the Conn entirely
             }
+            return;
         }
 
         let poisoned = run(conn, &mut rx, flavor, mode).await;
@@ -205,7 +227,7 @@ async fn run(
                 .await;
                 match outcome {
                     ExecuteEnd::Continue => {
-                        if mode == Mode::Simple {
+                        if mode != Mode::Transaction {
                             break 'outer;
                         }
                     }
@@ -248,6 +270,14 @@ async fn run(
         if let Err(e) = conn.query_drop("ROLLBACK").await {
             tracing::warn!(error = %e, "implicit rollback failed");
             return !map_mysql_error(e).is_recoverable();
+        }
+    }
+    if mode == Mode::Contained {
+        for sql in CONTAIN_END {
+            if let Err(e) = conn.query_drop(*sql).await {
+                tracing::warn!(error = %e, "could not close the read-only containment; dropping the connection");
+                return true;
+            }
         }
     }
     false
