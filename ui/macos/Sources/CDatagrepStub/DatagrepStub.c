@@ -555,15 +555,24 @@ char *datagrep_browse_statement(const char *driver_id, const char *path_json,
 char *datagrep_engines_json(void) {
     return dup_cstr(
         "["
-        "{\"id\":\"postgres\",\"display_name\":\"PostgreSQL\",\"origin\":\"native\",\"scheme\":\"postgres://\",\"aliases\":[\"postgresql://\"],\"tls_scheme\":null,\"default_port\":5432,\"file_based\":false,\"database_label\":\"Database\",\"database_placeholder\":\"mydb\",\"example\":\"postgres://user@localhost:5432/mydb\"}" ","
-        "{\"id\":\"mysql\",\"display_name\":\"MySQL\",\"origin\":\"native\",\"scheme\":\"mysql://\",\"aliases\":[\"mariadb://\"],\"tls_scheme\":null,\"default_port\":3306,\"file_based\":false,\"database_label\":\"Database\",\"database_placeholder\":\"mydb\",\"example\":\"mysql://user@localhost:3306/mydb\"}" ","
-        "{\"id\":\"sqlite\",\"display_name\":\"SQLite\",\"origin\":\"native\",\"scheme\":\"sqlite://\",\"aliases\":[],\"tls_scheme\":null,\"default_port\":null,\"file_based\":true,\"database_label\":\"File\",\"database_placeholder\":\"/Users/me/data.db\",\"example\":\"sqlite:///Users/me/data.db\"}" ","
-        "{\"id\":\"redis\",\"display_name\":\"Redis\",\"origin\":\"native\",\"scheme\":\"redis://\",\"aliases\":[\"rediss://\"],\"tls_scheme\":null,\"default_port\":6379,\"file_based\":false,\"database_label\":\"Database index\",\"database_placeholder\":\"0\",\"example\":\"redis://localhost:6379/0\"}" ","
-        "{\"id\":\"mongodb\",\"display_name\":\"MongoDB\",\"origin\":\"native\",\"scheme\":\"mongodb://\",\"aliases\":[\"mongodb+srv://\"],\"tls_scheme\":null,\"default_port\":27017,\"file_based\":false,\"database_label\":\"Database\",\"database_placeholder\":\"mydb\",\"example\":\"mongodb://localhost:27017/mydb\"}" ","
-        "{\"id\":\"elasticsearch\",\"display_name\":\"Elasticsearch\",\"origin\":\"native\",\"scheme\":\"http://\",\"aliases\":[\"elasticsearch://\"],\"tls_scheme\":\"https://\",\"default_port\":9200,\"file_based\":false,\"database_label\":\"Default index\",\"database_placeholder\":\"optional\",\"example\":\"http://localhost:9200\"}" ","
-        "{\"id\":\"oracle\",\"display_name\":\"Oracle\",\"origin\":\"sidecar\",\"scheme\":\"oracle://\",\"aliases\":[],\"tls_scheme\":null,\"default_port\":1521,\"file_based\":false,\"database_label\":\"Service name\",\"database_placeholder\":\"\",\"example\":\"oracle://user@localhost:1521/service\"}" ","
-        "{\"id\":\"clickhouse\",\"display_name\":\"ClickHouse\",\"origin\":\"sidecar\",\"scheme\":\"clickhouse://\",\"aliases\":[],\"tls_scheme\":null,\"default_port\":9000,\"file_based\":false,\"database_label\":\"Database\",\"database_placeholder\":\"\",\"example\":\"clickhouse://user@localhost:9000/database\"}"
+        "{\"id\":\"postgres\",\"display_name\":\"PostgreSQL\",\"origin\":\"native\",\"scheme\":\"postgres://\",\"aliases\":[\"postgresql://\"],\"tls_scheme\":null,\"default_port\":5432,\"file_based\":false,\"database_label\":\"Database\",\"database_placeholder\":\"mydb\",\"example\":\"postgres://user@localhost:5432/mydb\",\"installed\":true,\"installable\":false}" ","
+        "{\"id\":\"mysql\",\"display_name\":\"MySQL\",\"origin\":\"native\",\"scheme\":\"mysql://\",\"aliases\":[\"mariadb://\"],\"tls_scheme\":null,\"default_port\":3306,\"file_based\":false,\"database_label\":\"Database\",\"database_placeholder\":\"mydb\",\"example\":\"mysql://user@localhost:3306/mydb\",\"installed\":true,\"installable\":false}" ","
+        "{\"id\":\"sqlite\",\"display_name\":\"SQLite\",\"origin\":\"native\",\"scheme\":\"sqlite://\",\"aliases\":[],\"tls_scheme\":null,\"default_port\":null,\"file_based\":true,\"database_label\":\"File\",\"database_placeholder\":\"/Users/me/data.db\",\"example\":\"sqlite:///Users/me/data.db\",\"installed\":true,\"installable\":false}" ","
+        "{\"id\":\"redis\",\"display_name\":\"Redis\",\"origin\":\"native\",\"scheme\":\"redis://\",\"aliases\":[\"rediss://\"],\"tls_scheme\":null,\"default_port\":6379,\"file_based\":false,\"database_label\":\"Database index\",\"database_placeholder\":\"0\",\"example\":\"redis://localhost:6379/0\",\"installed\":true,\"installable\":false}" ","
+        "{\"id\":\"mongodb\",\"display_name\":\"MongoDB\",\"origin\":\"native\",\"scheme\":\"mongodb://\",\"aliases\":[\"mongodb+srv://\"],\"tls_scheme\":null,\"default_port\":27017,\"file_based\":false,\"database_label\":\"Database\",\"database_placeholder\":\"mydb\",\"example\":\"mongodb://localhost:27017/mydb\",\"installed\":true,\"installable\":false}" ","
+        "{\"id\":\"elasticsearch\",\"display_name\":\"Elasticsearch\",\"origin\":\"native\",\"scheme\":\"http://\",\"aliases\":[\"elasticsearch://\"],\"tls_scheme\":\"https://\",\"default_port\":9200,\"file_based\":false,\"database_label\":\"Default index\",\"database_placeholder\":\"optional\",\"example\":\"http://localhost:9200\",\"installed\":true,\"installable\":false}" ","
+        "{\"id\":\"oracle\",\"display_name\":\"Oracle\",\"origin\":\"sidecar\",\"scheme\":\"oracle://\",\"aliases\":[],\"tls_scheme\":null,\"default_port\":1521,\"file_based\":false,\"database_label\":\"Service name\",\"database_placeholder\":\"\",\"example\":\"oracle://user@localhost:1521/service\",\"installed\":false,\"installable\":true}" ","
+        "{\"id\":\"clickhouse\",\"display_name\":\"ClickHouse\",\"origin\":\"sidecar\",\"scheme\":\"clickhouse://\",\"aliases\":[],\"tls_scheme\":null,\"default_port\":9000,\"file_based\":false,\"database_label\":\"Database\",\"database_placeholder\":\"\",\"example\":\"clickhouse://user@localhost:9000/database\",\"installed\":true,\"installable\":false}"
         "]");
+}
+
+/* The stub lists Oracle as missing, so the install affordance can be exercised without a network. */
+char *datagrep_engine_install_json(const char *engine, char **err_out) {
+    if (!engine || strcmp(engine, "oracle") != 0) {
+        set_err(err_out, "not an engine that can be installed");
+        return NULL;
+    }
+    return dup_cstr("{\"id\":\"oracle\",\"path\":\"stub\"}");
 }
 
 char *datagrep_filter_operators_json(const char *driver_id) {

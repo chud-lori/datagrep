@@ -8,9 +8,11 @@ use serde_json::{json, Map, Value as Json};
 
 use datagrep_api::catalog::{ObjectDetail, ObjectKind, ObjectNode};
 use datagrep_api::config::ConfigValue;
-use datagrep_api::driver::{Enforcement, ServerInfo};
+use datagrep_api::driver::{Enforcement, IsolationLevel, ResumeToken, ServerInfo};
 use datagrep_api::error::DbError;
-use datagrep_api::shape::{FieldDef, FieldFlags, LogicalType, ObjectPath, RowSchema, Shape};
+use datagrep_api::shape::{
+    FieldDef, FieldFlags, GraphSchema, LogicalType, ObjectPath, RowSchema, Shape, ValueKind,
+};
 use datagrep_api::value::{Document, Geometry, TzSpec, Value};
 
 pub const PROTOCOL_MIN: u32 = 1;
@@ -76,6 +78,17 @@ impl WireError {
     }
 }
 
+// `conn` is added by the link that sends it.
+pub fn begin_params(read_only: bool, isolation: Option<IsolationLevel>) -> Json {
+    let isolation = isolation.map(|level| match level {
+        IsolationLevel::ReadUncommitted => "read_uncommitted",
+        IsolationLevel::ReadCommitted => "read_committed",
+        IsolationLevel::RepeatableRead => "repeatable_read",
+        IsolationLevel::Serializable => "serializable",
+    });
+    json!({ "read_only": read_only, "isolation": isolation })
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct HelloReply {
     pub protocol: u32,
@@ -130,6 +143,10 @@ pub enum WireShape {
         #[serde(default)]
         message: Option<String>,
     },
+    // Each row is a `[key, value]` of self-describing cells.
+    Pairs,
+    // Each row is `["node" | "edge", element]`, the element a self-describing document.
+    Graph,
     Unknown,
 }
 
@@ -169,6 +186,10 @@ impl WireShape {
                 affected,
                 message: message.map(Arc::from),
             },
+            WireShape::Pairs => Shape::Pairs {
+                value_kind: ValueKind::Unknown,
+            },
+            WireShape::Graph => Shape::Graph(Arc::new(GraphSchema::default())),
             WireShape::Unknown => Shape::Unknown,
         }
     }
@@ -177,6 +198,20 @@ impl WireShape {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct FetchReply {
     pub batch: Option<WireBatch>,
+    // Where a later run of the same statement picks up; engines without paging send none.
+    #[serde(default)]
+    pub resume: Option<Json>,
+}
+
+impl FetchReply {
+    pub fn resume_token(&self) -> Result<Option<ResumeToken>, String> {
+        match &self.resume {
+            None | Some(Json::Null) => Ok(None),
+            Some(cell) => bytes_of(cell)
+                .map(|b| Some(ResumeToken(b)))
+                .ok_or_else(|| format!("resume {cell} is not base64")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -326,7 +361,7 @@ fn is_tagged(cell: &Json) -> bool {
 }
 
 // Nested values carry no declared type, so they are tagged unless they are plain JSON scalars.
-fn decode_nested(cell: Json) -> Result<Value, String> {
+pub(crate) fn decode_nested(cell: Json) -> Result<Value, String> {
     match cell {
         Json::Null => Ok(Value::Null),
         Json::Bool(b) => Ok(Value::Bool(b)),

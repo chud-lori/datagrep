@@ -16,7 +16,7 @@ mod tunnel;
 pub use auth::Auth;
 pub use bridge::LocalEnd;
 pub use error::TunnelError;
-pub use forward::{Connector, LocalForward};
+pub use forward::{Connector, LocalForward, TunnelDialer};
 pub use host_key::{fingerprint, HostKeyDecision, HostKeyPolicy, HostKeyStatus, TofuStore};
 pub use pool::{Checkout, TunnelPool};
 pub use russh::keys::PublicKey;

@@ -387,7 +387,11 @@ fn truncate_payload(payload: &mut datagrep_api::driver::Payload, keep: usize) {
         Payload::Rows(rows) => rows.truncate(keep),
         Payload::Docs(docs) => docs.truncate(keep),
         Payload::Pairs(pairs) => pairs.truncate(keep),
-        Payload::Graph(chunk) => chunk.nodes.truncate(keep),
+        Payload::Graph(chunk) => {
+            // The store lays a graph out as nodes, then relationships.
+            chunk.edges.truncate(keep.saturating_sub(chunk.nodes.len()));
+            chunk.nodes.truncate(keep);
+        }
         Payload::Empty => {}
     }
 }
@@ -398,7 +402,7 @@ pub(crate) fn payload_rows(batch: &Batch) -> usize {
         Payload::Rows(rows) => rows.len(),
         Payload::Docs(docs) => docs.len(),
         Payload::Pairs(pairs) => pairs.len(),
-        Payload::Graph(chunk) => chunk.nodes.len(),
+        Payload::Graph(chunk) => chunk.nodes.len() + chunk.edges.len(),
         Payload::Empty => 0,
     }
 }
@@ -529,6 +533,34 @@ mod tests {
         feeder.stop();
         feeder.join().await;
         assert_eq!(feeder.state(), FeedState::Cancelled);
+    }
+
+    #[test]
+    fn a_graph_chunk_counts_and_truncates_relationships_as_rows() {
+        use datagrep_api::driver::Payload;
+        use datagrep_api::shape::GraphChunk;
+        use datagrep_api::Value;
+        let ids = |n: i64| (0..n).map(Value::I64).collect::<Vec<_>>();
+        let mut batch = Batch {
+            seq: 0,
+            payload: Payload::Graph(GraphChunk {
+                nodes: ids(2),
+                edges: ids(3),
+            }),
+            schema_delta: Vec::new(),
+            notices: Vec::new(),
+        };
+        assert_eq!(payload_rows(&batch), 5);
+
+        truncate_payload(&mut batch.payload, 3);
+        assert_eq!(payload_rows(&batch), 3);
+        let Payload::Graph(chunk) = &batch.payload else {
+            panic!("graph payload expected");
+        };
+        assert_eq!((chunk.nodes.len(), chunk.edges.len()), (2, 1));
+
+        truncate_payload(&mut batch.payload, 1);
+        assert_eq!(payload_rows(&batch), 1);
     }
 
     #[tokio::test]

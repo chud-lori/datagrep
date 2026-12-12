@@ -53,6 +53,9 @@ pub enum LanguageId {
     EsDsl,
     Cypher,
     PartiQl,
+    Cql,
+    // etcdctl-style key/value commands: get, put, del.
+    Etcd,
     // No classifier exists: every statement is gated as a write.
     Unclassified,
 }
@@ -66,6 +69,8 @@ pub enum SqlDialect {
     Clickhouse,
     Duckdb,
     Trino,
+    Snowflake,
+    Bigquery,
 }
 
 #[cfg(test)]

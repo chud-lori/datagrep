@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/chud-lori/datagrep/sidecar/common/frame"
+	"github.com/chud-lori/datagrep/sidecar/common/tunnel"
 	"github.com/chud-lori/datagrep/sidecar/common/wire"
 )
 
@@ -41,6 +42,9 @@ type server struct {
 	cursors map[uint64]*cursor
 	next    uint64
 	wg      sync.WaitGroup
+	// dial is nil without a control socket; dialErr says why one could not be used.
+	dial    *tunnel.Dialer
+	dialErr error
 }
 
 // Main serves stdin/stdout until the parent closes stdin. stdout carries frames only,
@@ -49,14 +53,20 @@ func Main(engine Engine) {
 	out := os.Stdout
 	os.Stdout = os.Stderr
 	log.SetOutput(os.Stderr)
-	if err := Serve(engine, os.Stdin, out); err != nil {
+	dial, dialErr := tunnel.FromEnv()
+	if err := serve(engine, os.Stdin, out, dial, dialErr); err != nil {
 		log.Printf("sidecar: %v", err)
 		os.Exit(2)
 	}
 }
 
 func Serve(engine Engine, in io.Reader, out io.Writer) error {
-	s := &server{engine: engine, out: out, conns: map[uint64]*conn{}, cursors: map[uint64]*cursor{}, next: 1}
+	return serve(engine, in, out, nil, nil)
+}
+
+func serve(engine Engine, in io.Reader, out io.Writer, dial *tunnel.Dialer, dialErr error) error {
+	s := &server{engine: engine, out: out, conns: map[uint64]*conn{}, cursors: map[uint64]*cursor{}, next: 1,
+		dial: dial, dialErr: dialErr}
 	defer s.shutdown()
 	for {
 		body, err := frame.Read(in, frame.MaxFrame)
@@ -212,6 +222,22 @@ func (s *server) dispatch(method string, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return c.impl.Describe(ctx, p.Path)
+	case "begin", "commit", "rollback":
+		t, ok := c.impl.(Transactor)
+		if !ok {
+			return nil, wire.Errorf(wire.KindUnsupported, "transactions on %s", s.engine.Info().Engine)
+		}
+		switch method {
+		case "begin":
+			p, err := decode[wire.BeginParams](raw)
+			if err != nil {
+				return nil, err
+			}
+			return nil, t.Begin(ctx, p)
+		case "commit":
+			return nil, t.Commit(ctx)
+		}
+		return nil, t.Rollback(ctx)
 	case "disconnect":
 		return nil, s.disconnect(p.Conn)
 	}
@@ -241,6 +267,19 @@ func (s *server) connect(raw json.RawMessage) (any, error) {
 	p, err := decode[wire.ConnectParams](raw)
 	if err != nil {
 		return nil, err
+	}
+	if p.Tunnel {
+		if _, ok := s.engine.(Tunneller); !ok {
+			return nil, wire.Errorf(wire.KindConfig, "the %s engine cannot connect through an SSH tunnel yet", s.engine.Info().Engine)
+		}
+		if s.dial == nil {
+			why := "the parent passed no tunnel channel"
+			if s.dialErr != nil {
+				why = s.dialErr.Error()
+			}
+			return nil, wire.Errorf(wire.KindConnect, "SSH tunnel unavailable: %s", why)
+		}
+		p.Dial = s.dial.Dial
 	}
 	ctx := context.Background()
 	if p.ConnectTimeoutMs != nil {
@@ -312,6 +351,9 @@ func (s *server) execute(raw json.RawMessage) (any, error) {
 	c, err := s.conn(p.Conn)
 	if err != nil {
 		return nil, err
+	}
+	if _, ok := c.impl.(ResumingConn); len(p.Resume) > 0 && !ok {
+		return nil, wire.Errorf(wire.KindUnsupported, "resuming a result on this engine")
 	}
 	args := make([]any, len(p.Params))
 	for i, raw := range p.Params {
@@ -386,7 +428,11 @@ func (s *server) fetch(raw json.RawMessage) (any, error) {
 	if rows == nil {
 		rows = [][]any{}
 	}
-	return wire.FetchReply{Batch: &wire.Batch{Rows: rows}}, nil
+	reply := wire.FetchReply{Batch: &wire.Batch{Rows: rows}}
+	if r, ok := cur.impl.(Resumable); ok && !done {
+		reply.Resume = r.Resume()
+	}
+	return reply, nil
 }
 
 func (s *server) forget(id uint64) *cursor {

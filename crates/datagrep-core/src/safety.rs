@@ -334,14 +334,41 @@ impl SafetyGate {
 
     // A read of another database is held to the write rung.
     fn leaves_database(&self, stmt: &str) -> bool {
-        let (Some(current), LanguageId::Sql(dialect)) = (&self.database, self.language) else {
+        match self.language {
+            // With no database named, a USE could point anywhere.
+            LanguageId::Cypher => {
+                let current = self.database.as_deref();
+                return !datagrep_lang::cypher::foreign_databases(stmt, current).is_empty();
+            }
+            // An etcd profile's database is its key prefix.
+            LanguageId::Etcd => {
+                return self.database.as_deref().is_some_and(|prefix| {
+                    !datagrep_lang::etcd::foreign_keys(stmt, prefix).is_empty()
+                });
+            }
+            _ => {}
+        }
+        let Some(current) = &self.database else {
             return false;
         };
-        if dialect == SqlDialect::Trino {
-            let schema = self.schema.as_deref();
-            return !references::foreign_namespaces(stmt, current, schema).is_empty();
+        let schema = self.schema.as_deref();
+        match self.language {
+            LanguageId::Sql(SqlDialect::Trino) => {
+                !references::foreign_namespaces(stmt, current, schema).is_empty()
+            }
+            LanguageId::Sql(SqlDialect::Snowflake) => {
+                !references::foreign_snowflake_namespaces(stmt, current, schema).is_empty()
+            }
+            LanguageId::Sql(SqlDialect::Bigquery) => {
+                !references::foreign_datasets(stmt, current, schema).is_empty()
+            }
+            LanguageId::Sql(dialect) => {
+                !references::foreign_databases(stmt, dialect, current).is_empty()
+            }
+            // A Cassandra profile's database is its keyspace.
+            LanguageId::Cql => !datagrep_lang::cql::foreign_keyspaces(stmt, current).is_empty(),
+            _ => false,
         }
-        !references::foreign_databases(stmt, dialect, current).is_empty()
     }
 
     fn op_is_read(&self, op: &Op) -> bool {
@@ -600,6 +627,34 @@ mod tests {
     }
 
     #[test]
+    fn a_cassandra_read_of_another_keyspace_is_held_to_the_write_rung() {
+        let gate = SafetyGate::new(
+            ProfileId(1),
+            "staging",
+            LanguageId::Cql,
+            Some(Arc::from("staging")),
+            SafetyLevel::WarnWrites,
+        );
+        for stmt in [
+            "select * from prod.events",
+            "select * from \"Staging\".events",
+            "describe keyspace prod",
+            "select * from system_auth.roles",
+            "use prod",
+            "insert into events (k) values (1)",
+        ] {
+            assert!(gate.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in [
+            "select * from events",
+            "select * from Staging.events",
+            "select * from system_schema.tables",
+        ] {
+            assert!(gate.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
+    }
+
+    #[test]
     fn a_metadata_read_of_another_database_is_held_to_the_write_rung() {
         let mysql = pointed_at(SqlDialect::Mysql, Some("staging"));
         for stmt in [
@@ -652,6 +707,105 @@ mod tests {
             "show tables",
         ] {
             assert!(gate.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
+    }
+
+    #[test]
+    fn a_neo4j_use_of_another_database_is_held_to_the_write_rung() {
+        let gate = |database: Option<&str>| {
+            SafetyGate::new(
+                ProfileId(1),
+                "staging",
+                LanguageId::Cypher,
+                database.map(Arc::from),
+                SafetyLevel::WarnWrites,
+            )
+        };
+        let app = gate(Some("app"));
+        for stmt in [
+            "USE other MATCH (n) RETURN n",
+            "USE system SHOW USERS",
+            "MATCH (n) CALL { USE other MATCH (m) RETURN m } RETURN n",
+            "USE graph.byName('other') MATCH (n) RETURN n",
+            "MATCH (n) DELETE n",
+        ] {
+            assert!(app.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in ["MATCH (n) RETURN n", "USE app MATCH (n) RETURN n"] {
+            assert!(app.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
+        let home = gate(None);
+        assert!(home.admit(&native("USE app MATCH (n) RETURN n")).is_err());
+        assert!(home.admit(&native("MATCH (n) RETURN n")).is_ok());
+    }
+
+    #[test]
+    fn an_etcd_read_outside_the_key_prefix_is_held_to_the_write_rung() {
+        let gate = SafetyGate::new(
+            ProfileId(1),
+            "staging",
+            LanguageId::Etcd,
+            Some(Arc::from("app/")),
+            SafetyLevel::WarnWrites,
+        );
+        for stmt in [
+            "get other/a",
+            "get \"\" --prefix",
+            "get app/a --from-key",
+            "get app/a zzz",
+            "put app/a 1",
+        ] {
+            assert!(gate.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in [
+            "get app/a",
+            "get app/ --prefix --keys-only",
+            "get app/a app0",
+        ] {
+            assert!(gate.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
+    }
+
+    #[test]
+    fn a_snowflake_or_bigquery_read_outside_the_profile_is_held_to_the_write_rung() {
+        let gate = |dialect, database: &str, schema: &str| {
+            SafetyGate::with_schema(
+                ProfileId(1),
+                "staging",
+                LanguageId::Sql(dialect),
+                Some(Arc::from(database)),
+                Some(Arc::from(schema)),
+                SafetyLevel::WarnWrites,
+            )
+        };
+        let snowflake = gate(SqlDialect::Snowflake, "analytics", "public");
+        for stmt in [
+            "select * from prod.public.t",
+            "select * from prod..t",
+            "select * from raw.t",
+            "show tables in database prod",
+            "show tables in account",
+        ] {
+            assert!(snowflake.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in [
+            "select * from t",
+            "select * from ANALYTICS.PUBLIC.t",
+            "show tables",
+        ] {
+            assert!(snowflake.admit(&native(stmt)).is_ok(), "{stmt}");
+        }
+        let bigquery = gate(SqlDialect::Bigquery, "my-project", "sales");
+        for stmt in [
+            "select * from other-project.sales.t",
+            "select * from `other-project.sales.t`",
+            "select * from hr.t",
+            "select * from `region-us`.INFORMATION_SCHEMA.JOBS",
+        ] {
+            assert!(bigquery.admit(&native(stmt)).is_err(), "{stmt}");
+        }
+        for stmt in ["select * from t", "select * from `my-project.sales.t`"] {
+            assert!(bigquery.admit(&native(stmt)).is_ok(), "{stmt}");
         }
     }
 

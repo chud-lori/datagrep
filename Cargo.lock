@@ -1015,14 +1015,20 @@ dependencies = [
 name = "datagrep-drv-sidecar"
 version = "0.5.4"
 dependencies = [
+ "arrow-array",
  "async-trait",
  "base64",
  "bytes",
  "datagrep-api",
  "datagrep-core",
+ "datagrep-tunnel",
+ "dirs",
  "libc",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
  "tokio",
  "tracing",
 ]

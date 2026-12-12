@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/trinodb/trino-go-client/trino"
@@ -23,6 +24,8 @@ const version = "0.5.4"
 
 type engine struct{}
 
+func (engine) Tunnels() {}
+
 // rootCAs nil verifies against the system trust store; tests swap in their own CA.
 var rootCAs *x509.CertPool
 
@@ -32,7 +35,7 @@ func (engine) Info() rpc.Info {
 		Version:  version,
 		Language: wire.LanguageTrino,
 		// Closing an unfinished result sends a DELETE to the query's nextUri.
-		Caps: wire.CapServerCancel | wire.CapSchemaDeclared | wire.CapReadOnlySession | wire.CapPositionalParams,
+		Caps: wire.CapTransactions | wire.CapServerCancel | wire.CapSchemaDeclared | wire.CapReadOnlySession | wire.CapPositionalParams,
 	}
 }
 
@@ -66,6 +69,13 @@ func (engine) Connect(ctx context.Context, p wire.ConnectParams) (rpc.Conn, wire
 	server := url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port)), User: url.User(user)}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	if p.Tunnel {
+		if p.Dial == nil {
+			return nil, wire.Server{}, wire.Errorf(wire.KindConnect, "SSH tunnel unavailable")
+		}
+		// Every request, nextUri included, rides the tunnel to the configured coordinator.
+		transport.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) { return p.Dial(ctx, addr) }
+	}
 	if secure {
 		// The client itself refuses a nextUri that is not https, so a query never drops to plaintext.
 		server.Scheme = "https"
@@ -157,15 +167,86 @@ type trinoConn struct {
 	db       *sql.DB
 	conn     *sql.Conn
 	readOnly atomic.Bool
+	// The open explicit transaction; its context ends it, so it is not a request's context.
+	txMu       sync.Mutex
+	tx         *sql.Tx
+	txReadOnly bool
+	txEnd      context.CancelFunc
 }
 
 func (c *trinoConn) Ping(ctx context.Context) error {
 	return queryError(ctx, c.conn.PingContext(ctx))
 }
 
+// Closing with a transaction open rolls it back: only an explicit commit commits.
 func (c *trinoConn) Close() error {
+	_ = c.Rollback(context.Background())
 	c.conn.Close()
 	return c.db.Close()
+}
+
+func isolation(name *string) (sql.IsolationLevel, error) {
+	if name == nil {
+		return sql.LevelDefault, nil
+	}
+	switch *name {
+	case "read_uncommitted":
+		return sql.LevelReadUncommitted, nil
+	case "read_committed":
+		return sql.LevelReadCommitted, nil
+	case "repeatable_read":
+		return sql.LevelRepeatableRead, nil
+	case "serializable":
+		return sql.LevelSerializable, nil
+	}
+	return 0, wire.Errorf(wire.KindUnsupported, "isolation level %q", *name)
+}
+
+// Begin sends START TRANSACTION, READ ONLY whenever the connection is read-only.
+func (c *trinoConn) Begin(ctx context.Context, p wire.BeginParams) error {
+	level, err := isolation(p.Isolation)
+	if err != nil {
+		return err
+	}
+	c.txMu.Lock()
+	defer c.txMu.Unlock()
+	if c.tx != nil {
+		return wire.Errorf(wire.KindQuery, "a transaction is already open on this connection")
+	}
+	readOnly := p.ReadOnly || c.readOnly.Load()
+	txCtx, end := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, end)
+	tx, err := c.conn.BeginTx(txCtx, &sql.TxOptions{Isolation: level, ReadOnly: readOnly})
+	if !stop() || err != nil {
+		end()
+		if err == nil {
+			_ = tx.Rollback()
+			err = ctx.Err()
+		}
+		return queryError(ctx, err)
+	}
+	c.tx, c.txReadOnly, c.txEnd = tx, readOnly, end
+	return nil
+}
+
+func (c *trinoConn) Commit(ctx context.Context) error {
+	return c.finish(ctx, (*sql.Tx).Commit)
+}
+
+func (c *trinoConn) Rollback(ctx context.Context) error {
+	return c.finish(ctx, (*sql.Tx).Rollback)
+}
+
+func (c *trinoConn) finish(ctx context.Context, end func(*sql.Tx) error) error {
+	c.txMu.Lock()
+	defer c.txMu.Unlock()
+	if c.tx == nil {
+		return wire.Errorf(wire.KindQuery, "no transaction is open on this connection")
+	}
+	err := end(c.tx)
+	c.txEnd()
+	c.tx, c.txEnd = nil, nil
+	return queryError(ctx, err)
 }
 
 // The server enforces read-only: each statement runs in a START TRANSACTION READ ONLY of its own.
@@ -186,7 +267,16 @@ type queryer interface {
 func (c *trinoConn) Execute(ctx context.Context, p wire.ExecuteParams, args []any) (rpc.Cursor, wire.Shape, error) {
 	var q queryer = c.conn
 	var tx *sql.Tx
-	if p.ReadOnlyAssert || c.readOnly.Load() {
+	c.txMu.Lock()
+	open, openReadOnly := c.tx, c.txReadOnly
+	c.txMu.Unlock()
+	readOnly := p.ReadOnlyAssert || c.readOnly.Load()
+	switch {
+	case open != nil && readOnly && !openReadOnly:
+		return nil, wire.Shape{}, wire.Errorf(wire.KindQuery, "the open transaction is read-write and this connection is now read-only; roll it back first")
+	case open != nil:
+		q = open
+	case readOnly:
 		var err error
 		if tx, err = c.conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); err != nil {
 			return nil, wire.Shape{}, queryError(ctx, err)

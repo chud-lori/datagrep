@@ -36,6 +36,8 @@ enum Lexeme<'a> {
     Comma,
     Open,
     Close,
+    // Only GoogleSQL, where `my-project` is one unquoted project id.
+    Dash,
     Other,
 }
 
@@ -158,16 +160,17 @@ fn metadata_databases(lexemes: &[Lexeme<'_>]) -> Vec<String> {
 fn lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
     let bytes = stmt.as_bytes();
     let clickhouse = dialect == SqlDialect::Clickhouse;
+    let bigquery = dialect == SqlDialect::Bigquery;
     let mut out = Vec::new();
     for chunk in lex_chunks(stmt, dialect) {
         match chunk {
             Chunk::Quoted(range, QuoteKind::Backtick) => {
                 let raw = &stmt[range.start + 1..range.end];
                 let inner = raw.strip_suffix('`').unwrap_or(raw);
-                out.push(Lexeme::Quoted(unquote(inner, '`', clickhouse)));
+                out.push(Lexeme::Quoted(unquote(inner, '`', clickhouse || bigquery)));
             }
             Chunk::Quoted(range, QuoteKind::DoubleIdent)
-                if clickhouse || dialect == SqlDialect::Trino =>
+                if clickhouse || matches!(dialect, SqlDialect::Trino | SqlDialect::Snowflake) =>
             {
                 let raw = &stmt[range.start + 1..range.end];
                 let inner = raw.strip_suffix('"').unwrap_or(raw);
@@ -186,6 +189,7 @@ fn lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
                         b',' => out.push(Lexeme::Comma),
                         b'(' => out.push(Lexeme::Open),
                         b')' => out.push(Lexeme::Close),
+                        b'-' if bigquery => out.push(Lexeme::Dash),
                         _ if is_ident_byte(b) => {
                             while i < range.end && is_ident_byte(bytes[i]) {
                                 i += 1;
@@ -214,15 +218,62 @@ pub fn foreign_namespaces(stmt: &str, catalog: &str, schema: Option<&str>) -> Ve
     let lexemes = lexemes(stmt, SqlDialect::Trino);
     let mut out: Vec<String> = trino_names(&lexemes)
         .into_iter()
-        .filter_map(|(level, parts)| leaves(level, &parts, catalog, schema))
+        .filter_map(|(level, parts)| leaves(level, &parts, catalog, schema, Resolution::Trino))
         .collect();
     out.dedup();
     out
 }
 
+// Snowflake resolves `t`, `s.t` and `d.s.t` against the profile's database and schema; `d..t` is `d.PUBLIC.t`.
+pub fn foreign_snowflake_namespaces(
+    stmt: &str,
+    database: &str,
+    schema: Option<&str>,
+) -> Vec<String> {
+    let lexemes = lexemes(stmt, SqlDialect::Snowflake);
+    // The profile's names are taken as typed unquoted, which Snowflake folds to upper case.
+    let database = database.to_ascii_uppercase();
+    let schema = schema.map(str::to_ascii_uppercase);
+    let (names, account) = snowflake_names(&lexemes);
+    let mut out: Vec<String> = names
+        .into_iter()
+        .filter_map(|(level, parts)| {
+            leaves(
+                level,
+                &parts,
+                &database,
+                schema.as_deref(),
+                Resolution::Snowflake,
+            )
+        })
+        .collect();
+    if account {
+        out.push("ACCOUNT".into());
+    }
+    out.dedup();
+    out
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolution {
+    // Case-insensitive, with the server-wide `system` catalog shared.
+    Trino,
+    // Names already folded, so exact; no database is shared.
+    Snowflake,
+}
+
 // The catalog or catalog.schema a name reaches outside the profile's, if any.
-fn leaves(level: Level, parts: &[String], catalog: &str, schema: Option<&str>) -> Option<String> {
-    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+fn leaves(
+    level: Level,
+    parts: &[String],
+    catalog: &str,
+    schema: Option<&str>,
+    rules: Resolution,
+) -> Option<String> {
+    let same = |a: &str, b: &str| match rules {
+        Resolution::Trino => a.eq_ignore_ascii_case(b),
+        Resolution::Snowflake => a == b,
+    };
     let (cat, sch) = match (level, parts) {
         (Level::Object, [_]) => (None, None),
         (Level::Object, [s, _]) | (Level::Schema, [s]) => (None, Some(s)),
@@ -233,7 +284,7 @@ fn leaves(level: Level, parts: &[String], catalog: &str, schema: Option<&str>) -
     };
     if let Some(c) = cat {
         // The `system` catalog is server-wide metadata, like ClickHouse's `system` database.
-        if same(c, "system") {
+        if rules == Resolution::Trino && same(c, "system") {
             return None;
         }
         if !same(c, catalog) {
@@ -241,7 +292,7 @@ fn leaves(level: Level, parts: &[String], catalog: &str, schema: Option<&str>) -
         }
     }
     match (sch, schema) {
-        (Some(s), Some(current)) if !same(s, current) && !same(s, "information_schema") => {
+        (Some(s), Some(current)) if !same(s, current) && !same(s, "INFORMATION_SCHEMA") => {
             Some(format!("{}.{s}", cat.map_or(catalog, |c| c.as_str())))
         }
         _ => None,
@@ -265,13 +316,21 @@ fn trino_names(lexemes: &[Lexeme<'_>]) -> Vec<(Level, Vec<String>)> {
             .position(|l| matches!(l, Lexeme::Open))
             .unwrap_or(lexemes.len());
     }
+    for i in table_starts(lexemes, scan_from) {
+        out.extend(qualified(lexemes, i).map(|n| (Level::Object, n)));
+    }
+    out
+}
 
+// Where a table name may start: after FROM, JOIN, INTO, UPDATE or TABLE, and after each comma of such a list.
+fn table_starts(lexemes: &[Lexeme<'_>], from: usize) -> Vec<usize> {
+    let mut out = Vec::new();
     let mut in_list = false;
     let mut expect_table = false;
     let mut outer = Vec::new();
-    for (i, lexeme) in lexemes.iter().enumerate().skip(scan_from) {
+    for (i, lexeme) in lexemes.iter().enumerate().skip(from) {
         if std::mem::take(&mut expect_table) {
-            out.extend(qualified(lexemes, i).map(|n| (Level::Object, n)));
+            out.push(i);
         }
         match lexeme {
             l if l.is_word(TABLE_KEYWORDS) => {
@@ -324,6 +383,186 @@ fn show_names(lexemes: &[Lexeme<'_>]) -> Vec<(Level, Vec<String>)> {
         out.extend(qualified(head, at).map(|n| (level, n)));
     }
     out
+}
+
+const SNOWFLAKE_KINDS: &[&str] = &[
+    "TABLE",
+    "VIEW",
+    "MATERIALIZED",
+    "EXTERNAL",
+    "DYNAMIC",
+    "HYBRID",
+    "ICEBERG",
+    "EVENT",
+    "FUNCTION",
+    "PROCEDURE",
+    "STAGE",
+    "SEQUENCE",
+    "STREAM",
+    "TASK",
+    "PIPE",
+    "FILE",
+    "FORMAT",
+    "DATABASE",
+    "SCHEMA",
+];
+
+// The level the object kinds starting at `at` name, and where the name after them starts.
+fn snowflake_kind(lexemes: &[Lexeme<'_>], at: usize, bare: Level) -> (Level, usize) {
+    let end = at
+        + lexemes[at.min(lexemes.len())..]
+            .iter()
+            .take_while(|l| l.is_word(SNOWFLAKE_KINDS))
+            .count();
+    let kinds = &lexemes[at.min(lexemes.len())..end];
+    let level = if kinds.iter().any(|l| l.is_word(&["DATABASE"])) {
+        Level::Catalog
+    } else if kinds.iter().any(|l| l.is_word(&["SCHEMA"])) {
+        Level::Schema
+    } else if kinds.is_empty() {
+        bare
+    } else {
+        Level::Object
+    };
+    (level, end)
+}
+
+// Every name a Snowflake statement resolves, and whether it reaches the whole account.
+fn snowflake_names(lexemes: &[Lexeme<'_>]) -> (Vec<(Level, Vec<String>)>, bool) {
+    let word = |i: usize, set: &[&str]| lexemes.get(i).is_some_and(|l| l.is_word(set));
+    let mut out = Vec::new();
+    let mut account = false;
+    let mut scan_from = 0;
+    if word(0, &["USE"]) {
+        if !word(1, &["ROLE", "WAREHOUSE", "SECONDARY"]) {
+            let (level, at) = snowflake_kind(lexemes, 1, Level::Catalog);
+            // `USE d` names a database and `USE d.s` a schema.
+            out.extend(snowflake_qualified(lexemes, at).map(|n| {
+                let level = if level == Level::Catalog && n.len() > 1 {
+                    Level::Schema
+                } else {
+                    level
+                };
+                (level, n)
+            }));
+        }
+        scan_from = lexemes.len();
+    } else if word(0, &["DESCRIBE", "DESC", "CALL"]) {
+        let (level, at) = snowflake_kind(lexemes, 1, Level::Object);
+        out.extend(snowflake_qualified(lexemes, at).map(|n| (level, n)));
+    } else if word(0, &["SHOW"]) {
+        // Bare `IN x` lists a schema's objects, a database's schemas or a table's columns.
+        let bare = if word(1, &["SCHEMAS"]) {
+            Level::Catalog
+        } else if word(1, &["COLUMNS"]) {
+            Level::Object
+        } else {
+            Level::Schema
+        };
+        for (i, lexeme) in lexemes.iter().enumerate() {
+            if !lexeme.is_word(&["IN", "FROM", "ON"]) {
+                continue;
+            }
+            if word(i + 1, &["ACCOUNT"]) {
+                account = true;
+                continue;
+            }
+            let (level, at) = snowflake_kind(lexemes, i + 1, bare);
+            out.extend(snowflake_qualified(lexemes, at).map(|n| (level, n)));
+        }
+        scan_from = lexemes.len();
+    }
+    for i in table_starts(lexemes, scan_from) {
+        out.extend(snowflake_qualified(lexemes, i).map(|n| (Level::Object, n)));
+    }
+    (out, account)
+}
+
+// A Snowflake dotted name with unquoted parts folded to upper case and `d..t` read as `d.PUBLIC.t`.
+fn snowflake_qualified(lexemes: &[Lexeme<'_>], at: usize) -> Option<Vec<String>> {
+    let name = |l: &Lexeme<'_>| match l {
+        Lexeme::Word(w) => Some(w.to_ascii_uppercase()),
+        Lexeme::Quoted(q) => Some(q.clone()),
+        _ => None,
+    };
+    let mut parts = vec![name(lexemes.get(at)?)?];
+    let mut i = at + 1;
+    while matches!(lexemes.get(i), Some(Lexeme::Dot)) {
+        if matches!(lexemes.get(i + 1), Some(Lexeme::Dot)) {
+            parts.push("PUBLIC".into());
+            i += 1;
+            continue;
+        }
+        parts.push(name(lexemes.get(i + 1)?)?);
+        i += 2;
+    }
+    Some(parts)
+}
+
+// GoogleSQL resolves `t`, `d.t` and `p.d.t` against the profile's project and dataset; dots may sit inside backticks.
+pub fn foreign_datasets(stmt: &str, project: &str, dataset: Option<&str>) -> Vec<String> {
+    let lexemes = lexemes(stmt, SqlDialect::Bigquery);
+    let mut out: Vec<String> = table_starts(&lexemes, 0)
+        .into_iter()
+        .filter_map(|i| bigquery_path(&lexemes, i))
+        .filter_map(|parts| bigquery_leaves(&parts, project, dataset))
+        .collect();
+    out.dedup();
+    out
+}
+
+fn bigquery_path(lexemes: &[Lexeme<'_>], at: usize) -> Option<Vec<String>> {
+    let mut parts = Vec::new();
+    let mut i = at;
+    loop {
+        match lexemes.get(i)? {
+            Lexeme::Quoted(q) => parts.extend(q.split('.').map(str::to_string)),
+            Lexeme::Word(w) => {
+                let mut name = (*w).to_string();
+                while let (Some(Lexeme::Dash), Some(Lexeme::Word(next))) =
+                    (lexemes.get(i + 1), lexemes.get(i + 2))
+                {
+                    name.push('-');
+                    name.push_str(next);
+                    i += 2;
+                }
+                parts.push(name);
+            }
+            _ => return None,
+        }
+        if !matches!(lexemes.get(i + 1), Some(Lexeme::Dot)) {
+            return Some(parts);
+        }
+        i += 2;
+    }
+}
+
+// Project ids ignore case and dataset names do not; `region-x.INFORMATION_SCHEMA` spans every dataset.
+fn bigquery_leaves(parts: &[String], project: &str, dataset: Option<&str>) -> Option<String> {
+    let scope = match parts
+        .iter()
+        .position(|p| p.eq_ignore_ascii_case("INFORMATION_SCHEMA"))
+    {
+        Some(at) => &parts[..at],
+        None => &parts[..parts.len().saturating_sub(1)],
+    };
+    let (proj, ds) = match scope {
+        [] => (None, None),
+        [d] => (None, Some(d)),
+        [p, d] => (Some(p), Some(d)),
+        // The server refuses names with more parts; refusing here too costs nothing.
+        _ => return Some(parts.join(".")),
+    };
+    if let Some(p) = proj.filter(|p| !p.eq_ignore_ascii_case(project)) {
+        return Some(p.clone());
+    }
+    let region = ds.is_some_and(|d| d.to_ascii_lowercase().starts_with("region-"));
+    match (ds, dataset) {
+        (Some(d), Some(current)) if region || d != current => {
+            Some(format!("{}.{d}", proj.map_or(project, String::as_str)))
+        }
+        _ => None,
+    }
 }
 
 // The dotted name starting at `at`, one string per part.
@@ -674,5 +913,143 @@ mod tests {
         assert!(pg.is_empty(), "in Postgres `prod` is a schema");
         let lite = foreign_databases("SELECT * FROM aux.t", SqlDialect::Sqlite, "main");
         assert!(lite.is_empty());
+    }
+
+    fn snowflake(stmt: &str) -> Vec<String> {
+        foreign_snowflake_namespaces(stmt, "analytics", Some("public"))
+    }
+
+    #[test]
+    fn snowflake_names_resolve_against_the_profiles_database_and_schema() {
+        for (stmt, want) in [
+            ("SELECT * FROM prod.public.t", "PROD"),
+            ("SELECT * FROM prod..t", "PROD"),
+            ("SELECT * FROM analytics.raw.t", "ANALYTICS.RAW"),
+            ("SELECT * FROM raw.t", "ANALYTICS.RAW"),
+            ("SELECT * FROM \"analytics\".public.t", "analytics"),
+            (
+                "SELECT * FROM t JOIN snowflake.account_usage.query_history q ON true",
+                "SNOWFLAKE",
+            ),
+            ("SELECT * FROM t, prod.s.u", "PROD"),
+            ("USE DATABASE prod", "PROD"),
+            ("USE prod", "PROD"),
+            ("USE SCHEMA raw", "ANALYTICS.RAW"),
+            ("use analytics.raw", "ANALYTICS.RAW"),
+            ("SHOW TABLES IN DATABASE prod", "PROD"),
+            ("SHOW TABLES IN SCHEMA prod.public", "PROD"),
+            ("SHOW TABLES LIKE 'x%' IN raw", "ANALYTICS.RAW"),
+            ("SHOW SCHEMAS IN prod", "PROD"),
+            ("SHOW COLUMNS IN TABLE prod.public.t", "PROD"),
+            ("SHOW GRANTS ON DATABASE prod", "PROD"),
+            ("SHOW TABLES IN ACCOUNT", "ACCOUNT"),
+            ("SHOW GRANTS ON ACCOUNT", "ACCOUNT"),
+            ("DESCRIBE TABLE prod.public.t", "PROD"),
+            ("DESC SCHEMA raw", "ANALYTICS.RAW"),
+            ("DESCRIBE DATABASE prod", "PROD"),
+            ("CALL prod.public.p()", "PROD"),
+            ("INSERT INTO prod.public.t SELECT 1", "PROD"),
+        ] {
+            assert_eq!(snowflake(stmt), [want], "{stmt}");
+        }
+    }
+
+    #[test]
+    fn snowflake_reads_in_the_profiles_schema_stay_local() {
+        for stmt in [
+            "SELECT * FROM t",
+            "SELECT * FROM public.t",
+            "SELECT * FROM PUBLIC.T",
+            "SELECT * FROM Analytics.Public.t",
+            "SELECT * FROM analytics..t",
+            "SELECT * FROM \"ANALYTICS\".\"PUBLIC\".t",
+            "SELECT * FROM information_schema.tables",
+            "SELECT * FROM t, LATERAL FLATTEN(input => t.arr) f",
+            "SELECT t.a, s.b FROM t JOIN s ON t.id = s.id",
+            "SHOW TABLES",
+            "SHOW DATABASES",
+            "SHOW TABLES IN SCHEMA public",
+            "SHOW TABLES IN DATABASE analytics",
+            "SHOW COLUMNS IN t",
+            "SHOW GRANTS TO ROLE analyst",
+            "USE ROLE analyst",
+            "USE WAREHOUSE wh",
+            "DESCRIBE TABLE t",
+            "SELECT 'prod.public.t' FROM t -- prod.public.t",
+        ] {
+            assert!(snowflake(stmt).is_empty(), "{stmt}: {:?}", snowflake(stmt));
+        }
+        assert!(foreign_snowflake_namespaces("SELECT * FROM raw.t", "analytics", None).is_empty());
+    }
+
+    fn bigquery(stmt: &str) -> Vec<String> {
+        foreign_datasets(stmt, "my-project", Some("sales"))
+    }
+
+    #[test]
+    fn bigquery_names_resolve_against_the_profiles_project_and_dataset() {
+        for (stmt, want) in [
+            ("SELECT * FROM other-project.sales.t", "other-project"),
+            ("SELECT * FROM `other-project.sales.t`", "other-project"),
+            ("SELECT * FROM `other-project`.sales.t", "other-project"),
+            ("SELECT * FROM hr.t", "my-project.hr"),
+            ("SELECT * FROM `hr.t`", "my-project.hr"),
+            ("SELECT * FROM my-project.hr.t", "my-project.hr"),
+            ("SELECT * FROM Sales.t", "my-project.Sales"),
+            ("SELECT * FROM t JOIN hr.u ON true", "my-project.hr"),
+            ("SELECT * FROM t, hr.u", "my-project.hr"),
+            (
+                "SELECT * FROM t WHERE x IN (SELECT x FROM hr.u)",
+                "my-project.hr",
+            ),
+            (
+                "SELECT * FROM hr.INFORMATION_SCHEMA.TABLES",
+                "my-project.hr",
+            ),
+            (
+                "SELECT * FROM `other-project.sales.INFORMATION_SCHEMA.TABLES`",
+                "other-project",
+            ),
+            (
+                "SELECT * FROM `region-us`.INFORMATION_SCHEMA.JOBS",
+                "my-project.region-us",
+            ),
+            (
+                "SELECT * FROM region-us.INFORMATION_SCHEMA.JOBS",
+                "my-project.region-us",
+            ),
+            (
+                "SELECT * FROM `other-project.region-us.INFORMATION_SCHEMA.JOBS`",
+                "other-project",
+            ),
+            ("SELECT * FROM a.b.c.d", "a.b.c.d"),
+            ("INSERT INTO hr.t VALUES (1)", "my-project.hr"),
+        ] {
+            assert_eq!(bigquery(stmt), [want], "{stmt}");
+        }
+    }
+
+    #[test]
+    fn bigquery_reads_in_the_profiles_dataset_stay_local() {
+        for stmt in [
+            "SELECT * FROM t",
+            "SELECT * FROM sales.t",
+            "SELECT * FROM `sales.t`",
+            "SELECT * FROM `sales`.`t`",
+            "SELECT * FROM my-project.sales.t",
+            "SELECT * FROM `My-Project.sales.t`",
+            "SELECT * FROM sales.INFORMATION_SCHEMA.TABLES",
+            "SELECT * FROM INFORMATION_SCHEMA.TABLES",
+            "SELECT * FROM sales.events_*",
+            "SELECT * FROM t, UNNEST(t.arr) AS a",
+            "SELECT \"hr.t\", 'hr.t' FROM t # hr.t",
+            "SELECT a - b FROM t",
+        ] {
+            assert!(bigquery(stmt).is_empty(), "{stmt}: {:?}", bigquery(stmt));
+        }
+        let no_dataset = |s| foreign_datasets(s, "my-project", None);
+        assert!(no_dataset("SELECT * FROM hr.t").is_empty());
+        assert!(no_dataset("SELECT * FROM `region-us`.INFORMATION_SCHEMA.JOBS").is_empty());
+        assert_eq!(no_dataset("SELECT * FROM other.hr.t"), ["other"]);
     }
 }

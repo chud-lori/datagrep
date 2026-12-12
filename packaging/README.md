@@ -129,6 +129,22 @@ running executable. On Linux, sidecars are in `../lib/datagrep/sidecars/`; on
 macOS, they are in `../Helpers/`. The binaries are static, so they add no
 package dependencies and do not constrain the ubuntu-22.04 glibc floor.
 
+An engine that is not bundled is downloaded on demand (`datagrep engines install
+<id>`, `install.sh --engine <id>`, or "Install engine" in the apps) from this
+version's release assets into `<data dir>/datagrep/engines/<id>/<sha256>/`
+(`~/Library/Application Support` on macOS, `$XDG_DATA_HOME` on Linux). The app
+runs it only if its SHA-256 matches the pin compiled in from
+`DATAGREP_ENGINE_PINS`, which the release sets from `packaging/engine-pins.sh`.
+A build without pins, and every Flatpak build, offers no downloads.
+
+Snowflake and BigQuery are download only: `build-sidecars.sh` skips them unless
+it is given `--downloads`, and then builds them into
+`dist/.sidecars/download/<goos>-<goarch>/`, which no package format reads. The
+release passes `--downloads`, pins both directories
+(`engine-pins.sh <platform> <dir> [dir ...]`) and publishes the binaries as
+assets. Every engine is built with `-tags minicore_disabled`, which keeps the
+Snowflake driver's native library out of the binary.
+
 ```sh
 packaging/build-sidecars.sh linux/amd64
 packaging/build-packages.sh && packaging/build-appimage.sh

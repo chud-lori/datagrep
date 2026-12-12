@@ -4,9 +4,10 @@ pub mod markdown;
 pub mod sql;
 
 use std::io;
+use std::sync::Arc;
 
-use datagrep_api::driver::Payload;
-use datagrep_api::shape::Shape;
+use datagrep_api::driver::{self, Payload};
+use datagrep_api::shape::{FieldDef, FieldFlags, GraphChunk, LogicalType, RowSchema, Shape};
 use datagrep_api::Value;
 
 use crate::convert::display_value;
@@ -111,7 +112,12 @@ pub fn shape_columns(shape: &Shape) -> Vec<String> {
         Shape::Table(schema) => schema.fields.iter().map(|f| f.name.to_string()).collect(),
         Shape::Documents { .. } => vec!["doc".to_string()],
         Shape::Pairs { .. } => vec!["key".to_string(), "value".to_string()],
-        Shape::Ack { .. } | Shape::Graph(_) | Shape::Unknown => Vec::new(),
+        Shape::Graph(_) => graph_schema()
+            .fields
+            .iter()
+            .map(|f| f.name.to_string())
+            .collect(),
+        Shape::Ack { .. } | Shape::Unknown => Vec::new(),
     }
 }
 
@@ -130,8 +136,62 @@ pub fn payload_rows(payload: Payload) -> Vec<Row> {
             .iter()
             .map(|(k, v)| vec![CellText::from_value(k), CellText::from_value(v)])
             .collect(),
-        Payload::Graph(_) | Payload::Empty => Vec::new(),
+        Payload::Graph(chunk) => graph_rows(chunk)
+            .iter()
+            .map(|row| row.iter().map(CellText::from_value).collect())
+            .collect(),
+        Payload::Empty => Vec::new(),
     }
+}
+
+// A graph is shown as a table: one row per node, then one per relationship.
+pub(crate) fn graph_schema() -> RowSchema {
+    let field = |name: &str, logical| FieldDef {
+        name: Arc::from(name),
+        logical,
+        flags: FieldFlags::NULLABLE,
+        native_type: None,
+    };
+    RowSchema {
+        fields: vec![
+            field("kind", LogicalType::Str),
+            field("id", LogicalType::Str),
+            field("label", LogicalType::Str),
+            field("start", LogicalType::Str),
+            field("end", LogicalType::Str),
+            field("properties", LogicalType::Json),
+        ],
+        identity: None,
+    }
+}
+
+pub(crate) fn graph_rows(chunk: GraphChunk) -> Vec<driver::Row> {
+    let nodes = chunk.nodes.iter().map(|n| graph_row("node", n));
+    let edges = chunk.edges.iter().map(|e| graph_row("relationship", e));
+    nodes.chain(edges).collect()
+}
+
+fn graph_row(kind: &str, element: &Value) -> driver::Row {
+    let field = |name: &str| match element {
+        Value::Document(doc) => doc.get(name).cloned().unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    let label = match field("labels") {
+        Value::Array(labels) => {
+            let names: Vec<String> = labels.iter().filter_map(display_value).collect();
+            Value::Str(names.join(":").into())
+        }
+        _ => field("type"),
+    };
+    let properties = value_to_json(&field("properties")).to_string();
+    vec![
+        Value::Str(kind.into()),
+        field("elementId"),
+        label,
+        field("startElementId"),
+        field("endElementId"),
+        Value::Json(properties.into()),
+    ]
 }
 
 #[cfg(test)]
@@ -178,5 +238,59 @@ mod tests {
             CellText::Json(r#"{"a":1}"#.into())
         );
         assert_eq!(CellText::document(&Value::Null), CellText::Null);
+    }
+
+    #[test]
+    fn a_graph_exports_the_same_rows_the_store_shows() {
+        let element = |fields: Vec<(&str, Value)>| {
+            let fields = fields.into_iter().map(|(k, v)| (Arc::from(k), v)).collect();
+            Value::Document(Arc::new(Document::from_fields(fields)))
+        };
+        let chunk = GraphChunk {
+            nodes: vec![element(vec![
+                ("elementId", Value::Str("4:a:0".into())),
+                (
+                    "labels",
+                    Value::Array(vec![Value::Str("Person".into())].into()),
+                ),
+                (
+                    "properties",
+                    element(vec![("name", Value::Str("Ada".into()))]),
+                ),
+            ])],
+            edges: vec![element(vec![
+                ("elementId", Value::Str("5:a:0".into())),
+                ("type", Value::Str("KNOWS".into())),
+                ("startElementId", Value::Str("4:a:0".into())),
+                ("endElementId", Value::Str("4:a:0".into())),
+            ])],
+        };
+
+        assert_eq!(
+            shape_columns(&Shape::Graph(Arc::default())),
+            ["kind", "id", "label", "start", "end", "properties"]
+        );
+        let text = |s: &str| CellText::Text(s.into());
+        assert_eq!(
+            payload_rows(Payload::Graph(chunk)),
+            [
+                vec![
+                    text("node"),
+                    text("4:a:0"),
+                    text("Person"),
+                    CellText::Null,
+                    CellText::Null,
+                    CellText::Json(r#"{"name":"Ada"}"#.into()),
+                ],
+                vec![
+                    text("relationship"),
+                    text("5:a:0"),
+                    text("KNOWS"),
+                    text("4:a:0"),
+                    text("4:a:0"),
+                    CellText::Json("null".into()),
+                ],
+            ]
+        );
     }
 }

@@ -20,9 +20,14 @@ void     datagrep_string_free(char*);            // frees any char* this API ret
 // [{"id":..,"display_name":..,"origin":"native"|"sidecar",
 //   "scheme":"postgres://","aliases":["postgresql://"],"tls_scheme":"https://"|null,
 //   "default_port":5432|null,"file_based":bool,
-//   "database_label":..,"database_placeholder":..,"example":..}]
-// A sidecar engine is listed even when its helper binary is missing; connecting says so.
+//   "database_label":..,"database_placeholder":..,"example":..,
+//   "installed":bool,"installable":bool}]
+// "installed" is false for a sidecar engine whose binary is missing; connecting says so.
+// "installable" means datagrep_engine_install_json can download it (never on Flatpak).
 char* datagrep_engines_json(void);
+// Downloads a sidecar engine this build pins by SHA-256, verifies it and installs it per user.
+// BLOCKING (network). Returns {"id":str,"path":str}, or NULL with *err_out set.
+char* datagrep_engine_install_json(const char* engine, char** err_out);
 
 // ---- profiles --------------------------------------------------------
 // Returns JSON:

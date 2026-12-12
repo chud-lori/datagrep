@@ -4,6 +4,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use russh::client;
+use russh::ChannelStream;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -17,6 +19,51 @@ pub type Connector<P> = Arc<
         + Send
         + Sync,
 >;
+
+/// Opens channels to one fixed target over one SSH session, re-opening the session once it has dropped.
+pub struct TunnelDialer<P: HostKeyPolicy + 'static> {
+    session: Mutex<SshTunnel<P>>,
+    connect: Connector<P>,
+    target_host: String,
+    target_port: u16,
+}
+
+impl<P: HostKeyPolicy + 'static> std::fmt::Debug for TunnelDialer<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TunnelDialer")
+            .field("target_host", &self.target_host)
+            .field("target_port", &self.target_port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<P: HostKeyPolicy + 'static> TunnelDialer<P> {
+    pub async fn start(
+        connect: Connector<P>,
+        target_host: String,
+        target_port: u16,
+    ) -> Result<Self, TunnelError> {
+        Ok(Self {
+            session: Mutex::new(connect().await?),
+            connect,
+            target_host,
+            target_port,
+        })
+    }
+
+    pub async fn open(&self) -> Result<ChannelStream<client::Msg>, TunnelError> {
+        let tunnel = {
+            let mut current = self.session.lock().await;
+            if current.is_closed() {
+                *current = (self.connect)().await?;
+            }
+            current.clone()
+        };
+        tunnel
+            .open_stream(self.target_host.clone(), self.target_port)
+            .await
+    }
+}
 
 /// A 127.0.0.1 listener whose every accepted socket is carried over one SSH session to a fixed target.
 pub struct LocalForward {
@@ -38,7 +85,7 @@ impl LocalForward {
         target_host: String,
         target_port: u16,
     ) -> Result<Self, TunnelError> {
-        let session = Arc::new(Mutex::new(connect().await?));
+        let dialer = Arc::new(TunnelDialer::start(connect, target_host, target_port).await?);
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
         let accept = tokio::spawn(async move {
@@ -51,13 +98,7 @@ impl LocalForward {
                         continue;
                     }
                 };
-                tokio::spawn(carry(
-                    socket,
-                    session.clone(),
-                    connect.clone(),
-                    target_host.clone(),
-                    target_port,
-                ));
+                tokio::spawn(carry(socket, dialer.clone()));
             }
         });
         Ok(Self { addr, accept })
@@ -74,27 +115,8 @@ impl Drop for LocalForward {
     }
 }
 
-async fn carry<P: HostKeyPolicy + 'static>(
-    mut socket: TcpStream,
-    session: Arc<Mutex<SshTunnel<P>>>,
-    connect: Connector<P>,
-    target_host: String,
-    target_port: u16,
-) {
-    let tunnel = {
-        let mut current = session.lock().await;
-        if current.is_closed() {
-            match connect().await {
-                Ok(fresh) => *current = fresh,
-                Err(error) => {
-                    tracing::warn!(%error, "could not re-open the SSH session");
-                    return;
-                }
-            }
-        }
-        current.clone()
-    };
-    match tunnel.open_stream(target_host, target_port).await {
+async fn carry<P: HostKeyPolicy + 'static>(mut socket: TcpStream, dialer: Arc<TunnelDialer<P>>) {
+    match dialer.open().await {
         Ok(mut channel) => {
             let _ = tokio::io::copy_bidirectional(&mut socket, &mut channel).await;
         }

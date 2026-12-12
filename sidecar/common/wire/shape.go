@@ -17,6 +17,7 @@ const (
 	JSON      = "Json"
 	Array     = "Array"
 	Document  = "Document"
+	Vector    = "Vector"
 	Unknown   = "Unknown"
 )
 
@@ -37,3 +38,9 @@ type Shape struct {
 func Table(fields []Field) Shape { return Shape{Kind: "table", Fields: fields} }
 
 func Ack(affected *uint64) Shape { return Shape{Kind: "ack", Affected: affected} }
+
+// Pairs rows are [key, value], both self-describing.
+func Pairs() Shape { return Shape{Kind: "pairs"} }
+
+// Graph rows are ["node" or "edge", element], the element a tagged document.
+func Graph() Shape { return Shape{Kind: "graph"} }

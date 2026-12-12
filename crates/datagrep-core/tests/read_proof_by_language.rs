@@ -90,7 +90,81 @@ fn mongo_aggregate_command_with_merge_is_not_a_read() {
 }
 
 #[test]
+fn cql_writes_and_unproven_selects_are_not_reads() {
+    for text in [
+        "INSERT INTO t (k) VALUES (1)",
+        "INSERT INTO t (k) VALUES (1) USING TIMESTAMP 1",
+        "UPDATE t SET v = 1 WHERE k = 1 IF v = 0",
+        "DELETE FROM t WHERE k = 1",
+        "BEGIN BATCH INSERT INTO t (k) VALUES (1); APPLY BATCH",
+        "SELECT * FROM t;\nBEGIN BATCH DELETE FROM t WHERE k = 1; APPLY BATCH;",
+        "TRUNCATE t",
+        "CREATE MATERIALIZED VIEW v AS SELECT * FROM t WHERE k IS NOT NULL PRIMARY KEY (k)",
+        "CREATE FUNCTION f (x int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return x;'",
+        "CREATE AGGREGATE a (int) SFUNC f STYPE int",
+        "GRANT MODIFY ON KEYSPACE ks TO r",
+        "USE ks",
+        "SELECT my_udf(v) FROM t",
+        "SELECT * FROM t USING TIMESTAMP 1",
+        "SELECT * FROM t /* /* */ ; DELETE FROM t WHERE k = 1 -- */",
+    ] {
+        assert_gated(LanguageId::Cql, text);
+    }
+}
+
+#[test]
+fn cypher_writes_and_unproven_reads_are_not_reads() {
+    for text in [
+        "CREATE (n:X)",
+        "MATCH (n) DETACH DELETE n",
+        "MATCH (n) SET n.x = 1 RETURN n",
+        "MERGE (n:X {id: 1})",
+        "MATCH (n) RETURN n;\nMATCH (n) DELETE n;",
+        "LOAD CSV FROM 'https://example.com/x.csv' AS row RETURN row",
+        "CALL db.createLabel('X')",
+        "CALL apoc.periodic.iterate('MATCH (n) RETURN n', 'DELETE n', {})",
+        "RETURN apoc.cypher.runFirstColumnSingle('MATCH (n) DELETE n', {})",
+        "CALL { MATCH (n) RETURN n } IN TRANSACTIONS RETURN 1",
+        "PROFILE MATCH (n) RETURN n",
+        "SHOW DATABASES",
+        "USE system MATCH (n) RETURN n",
+    ] {
+        assert_gated(LanguageId::Cypher, text);
+    }
+}
+
+#[test]
+fn etcd_writes_and_unknown_commands_are_not_reads() {
+    for text in [
+        "put k v",
+        "del k --prefix",
+        "txn",
+        "lease grant 60",
+        "compaction 10",
+        "watch k",
+        "get k --print-value-only",
+        "get k\nput k v",
+    ] {
+        assert_gated(LanguageId::Etcd, text);
+    }
+}
+
+#[test]
 fn legitimate_reads_still_pass_without_a_prompt() {
+    assert_read(LanguageId::Cql, "SELECT * FROM t WHERE k = 'a;b' -- note");
+    assert_read(
+        LanguageId::Cql,
+        "-- @limit 5\nSELECT * FROM t;\nSELECT count(*) FROM u;",
+    );
+    assert_read(
+        LanguageId::Cql,
+        "SELECT token(k), writetime(v) FROM t ALLOW FILTERING",
+    );
+    assert_read(
+        LanguageId::Cypher,
+        "// @limit 5\nMATCH (n:Person)-[r]->(m) RETURN n, r, m;\nCALL db.labels();",
+    );
+    assert_read(LanguageId::Etcd, "# @limit 5\nget app/ --prefix\nget app/a");
     assert_read(MYSQL, "SELECT id FROM users -- trailing comment");
     assert_read(MYSQL, "SELECT id FROM users --\tsame with a tab");
     assert_read(MYSQL, "SELECT 2 --1");

@@ -13,11 +13,16 @@ public struct ConnectionEngine: Sendable, Hashable, Identifiable {
     public let isFileBased: Bool
     public let databaseLabel: String
     public let databasePlaceholder: String
+    /// False for a sidecar engine whose binary is missing.
+    public let isInstalled: Bool
+    /// `ConnectionEngines.install(id:)` can download it.
+    public let isInstallable: Bool
 
     public init(
         id: String, displayName: String, scheme: String, aliases: [String] = [],
         tlsScheme: String? = nil, defaultPort: Int?, example: String, isFileBased: Bool = false,
-        databaseLabel: String = "Database", databasePlaceholder: String = "mydb"
+        databaseLabel: String = "Database", databasePlaceholder: String = "mydb",
+        isInstalled: Bool = true, isInstallable: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
@@ -29,6 +34,8 @@ public struct ConnectionEngine: Sendable, Hashable, Identifiable {
         self.isFileBased = isFileBased
         self.databaseLabel = databaseLabel
         self.databasePlaceholder = databasePlaceholder
+        self.isInstalled = isInstalled
+        self.isInstallable = isInstallable
     }
 
     /// One entry of `datagrep_engines_json`.
@@ -41,7 +48,9 @@ public struct ConnectionEngine: Sendable, Hashable, Identifiable {
             example: d["example"] as? String ?? "",
             isFileBased: d["file_based"] as? Bool ?? false,
             databaseLabel: d["database_label"] as? String ?? "Database",
-            databasePlaceholder: d["database_placeholder"] as? String ?? "")
+            databasePlaceholder: d["database_placeholder"] as? String ?? "",
+            isInstalled: d["installed"] as? Bool ?? true,
+            isInstallable: d["installable"] as? Bool ?? false)
     }
 
     /// Every scheme a URL for this engine may legally start with.
@@ -59,6 +68,13 @@ public enum ConnectionEngines {
     public static func engine(id: String) -> ConnectionEngine? {
         let key = EngineStyle.canonicalID(id)
         return all.first { EngineStyle.canonicalID($0.id) == key }
+    }
+
+    /// Downloads and verifies a sidecar engine. Blocking: call it off the main thread.
+    public static func install(id: String) throws {
+        _ = try datagrepTry { errOut in
+            id.withCString { takeOwnedString(datagrep_engine_install_json($0, errOut)) }
+        }
     }
 
     public static func engine(forURL url: String) -> ConnectionEngine? {

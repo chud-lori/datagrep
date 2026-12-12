@@ -5,9 +5,8 @@ use datagrep_ffi::query::refuse_writes;
 fn tls_key(driver_id: &str) -> Option<(&'static str, ConfigValue)> {
     match driver_id {
         "postgres" => Some(("tls", ConfigValue::Str("disable".to_string()))),
-        "redis" | "mongodb" | "elasticsearch" | "clickhouse" | "trino" => {
-            Some(("tls", ConfigValue::Bool(false)))
-        }
+        "redis" | "mongodb" | "elasticsearch" | "clickhouse" | "trino" | "cassandra" | "neo4j"
+        | "etcd" => Some(("tls", ConfigValue::Bool(false))),
         _ => None,
     }
 }
@@ -57,8 +56,20 @@ fn an_explicit_tls_request_is_never_silently_downgraded() {
         ("clickhouse", "clickhouse://u:p@h/db?secure=true"),
         ("trino", "trino://u:p@h/memory/default?secure=true"),
     ];
+    let auth = ["u", "p"].join(":");
+    let built = [
+        ("cassandra", format!("cassandra://{auth}@h/ks?tls=true")),
+        ("neo4j", format!("neo4j+s://{auth}@h/movies")),
+        ("neo4j", format!("bolt+s://{auth}@h")),
+        ("neo4j", format!("neo4j://{auth}@h/movies?tls=true")),
+        ("neo4j", format!("neo4j+ssc://{auth}@h/movies")),
+        ("etcd", format!("etcd://{auth}@h/app?tls=true")),
+    ];
 
-    for (id, url) in cases {
+    for (id, url) in cases
+        .into_iter()
+        .chain(built.iter().map(|(id, url)| (*id, url.as_str())))
+    {
         let (key, plaintext) = tls_key(id).expect("every case has a tls key");
         match parse(id, url) {
             Ok(config) => {
@@ -124,6 +135,10 @@ fn the_client_side_guard_refuses_a_write_for_every_classifiable_engine() {
         ("redis", "FLUSHALL"),
         ("redis", "DEL k"),
         ("mongodb", "db.users.deleteMany({})"),
+        ("neo4j", "MATCH (n) DETACH DELETE n"),
+        ("neo4j", "MATCH (n) CALL { WITH n DELETE n } RETURN 1"),
+        ("etcd", "put k v"),
+        ("etcd", "del k --prefix"),
     ];
     for (id, sql) in writes {
         let refused = refuse_writes("prod", id, sql);
@@ -142,6 +157,8 @@ fn the_client_side_guard_refuses_a_write_for_every_classifiable_engine() {
         ("sqlite", "SELECT * FROM t"),
         ("redis", "GET k"),
         ("mongodb", "db.users.find({})"),
+        ("neo4j", "MATCH (n) RETURN n LIMIT 1"),
+        ("etcd", "get k --prefix"),
     ] {
         assert!(
             refuse_writes("prod", id, sql).is_ok(),

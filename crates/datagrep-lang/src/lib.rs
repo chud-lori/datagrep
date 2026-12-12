@@ -1,8 +1,11 @@
 #![warn(rust_2018_idioms)]
 #![warn(missing_debug_implementations)]
 
+pub mod cql;
+pub mod cypher;
 pub mod directives;
 pub mod esdsl;
+pub mod etcd;
 pub mod mongo;
 pub mod redis;
 pub mod sql;
@@ -93,10 +96,15 @@ pub fn language_for(id: LanguageId) -> &'static dyn Language {
         LanguageId::Sql(SqlDialect::Clickhouse) => &sql::CLICKHOUSE,
         LanguageId::Sql(SqlDialect::Duckdb) => &sql::POSTGRES,
         LanguageId::Sql(SqlDialect::Trino) => &sql::TRINO,
+        LanguageId::Sql(SqlDialect::Snowflake) => &sql::SNOWFLAKE,
+        LanguageId::Sql(SqlDialect::Bigquery) => &sql::BIGQUERY,
         LanguageId::MongoShell => &mongo::MONGO,
         LanguageId::RedisCli => &redis::REDIS,
         LanguageId::EsDsl => &esdsl::ES_DSL,
-        LanguageId::Cypher | LanguageId::PartiQl | LanguageId::Unclassified => &fallback::FALLBACK,
+        LanguageId::Cql => &cql::CQL,
+        LanguageId::Cypher => &cypher::CYPHER,
+        LanguageId::Etcd => &etcd::ETCD,
+        LanguageId::PartiQl | LanguageId::Unclassified => &fallback::FALLBACK,
     }
 }
 
@@ -152,11 +160,15 @@ mod tests {
             LanguageId::Sql(SqlDialect::Clickhouse),
             LanguageId::Sql(SqlDialect::Duckdb),
             LanguageId::Sql(SqlDialect::Trino),
+            LanguageId::Sql(SqlDialect::Snowflake),
+            LanguageId::Sql(SqlDialect::Bigquery),
             LanguageId::MongoShell,
             LanguageId::RedisCli,
             LanguageId::EsDsl,
             LanguageId::Cypher,
             LanguageId::PartiQl,
+            LanguageId::Cql,
+            LanguageId::Etcd,
             LanguageId::Unclassified,
         ];
         for id in ids {

@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod doctor;
+pub mod engines;
 pub mod export;
 pub mod history;
 pub mod profiles;

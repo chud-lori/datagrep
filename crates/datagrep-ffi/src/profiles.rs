@@ -572,7 +572,7 @@ pub(crate) async fn test_connection(
         (id.to_string(), driver, config)
     };
 
-    // Held until the test connection closes: dropping it stops the loopback listener.
+    // Held until the test connection closes: dropping it closes the tunnel.
     let _forward = match crate::ssh::spec_for(core, tunnel.as_ref(), ssh).await? {
         Some(spec) => Some(crate::ssh::route(core, spec, &mut config).await?),
         None => None,

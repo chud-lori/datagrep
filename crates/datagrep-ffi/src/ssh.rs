@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use datagrep_api::{ConfigValue, ConnectionConfig, SecretString};
+use datagrep_drv_sidecar::{Duplex, TunnelRoute};
 use datagrep_profiles::{Profile, Tunnel, TunnelAuth};
 use datagrep_secrets::SecretRef;
 use datagrep_tunnel::{
     fingerprint, probe_host_key, Auth, Connector, HostKeyStatus, LocalForward, SshTunnel,
-    TofuStore, TunnelError,
+    TofuStore, TunnelDialer, TunnelError,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -420,18 +421,42 @@ fn connector(core: &CoreInner, spec: TunnelSpec) -> Connector<TofuStore> {
     })
 }
 
-/// Opens the tunnel and rewrites `config` to dial its loopback end; the forward must outlive every connection made from it.
+/// Keeps a profile's tunnel open; dropping it stops new connections through it.
+#[allow(dead_code)]
+pub(crate) enum Route {
+    Loopback(LocalForward),
+    Passed(TunnelRoute),
+}
+
+/// Opens the tunnel and points `config` at it; the route must outlive every connection made from it.
 pub(crate) async fn route(
     core: &CoreInner,
     spec: TunnelSpec,
     config: &mut ConnectionConfig,
-) -> Result<LocalForward, String> {
+) -> Result<Route, String> {
     let (host, port) = target(config)?;
+    // A sidecar gets each tunnelled socket passed to it, so no loopback port is open to other local processes.
+    if datagrep_drv_sidecar::manifest(&config.driver).is_some() {
+        let dialer = Arc::new(
+            TunnelDialer::start(connector(core, spec), host, port)
+                .await
+                .map_err(|e| e.to_string())?,
+        );
+        let route = TunnelRoute::open(Arc::new(move || {
+            let dialer = dialer.clone();
+            Box::pin(async move {
+                let channel = dialer.open().await.map_err(std::io::Error::other)?;
+                Ok(Box::new(channel) as Box<dyn Duplex>)
+            })
+        }));
+        route.apply(config);
+        return Ok(Route::Passed(route));
+    }
     let forward = LocalForward::start(connector(core, spec), host, port)
         .await
         .map_err(|e| e.to_string())?;
     point_at(config, forward.local_addr().port());
-    Ok(forward)
+    Ok(Route::Loopback(forward))
 }
 
 pub(crate) fn tunnel_json(tunnel: &Tunnel) -> serde_json::Value {

@@ -1,5 +1,8 @@
 {
   "hello": {"protocol": 1, "engine": "oracle", "engine_version": "0.5.4", "language": "Unclassified", "caps": 8336},
+  "hello_trino": {"protocol": 1, "engine": "trino", "engine_version": "0.5.4", "language": {"Sql": "Trino"}, "caps": 8849},
+  "begin": {"conn": 3, "read_only": true, "isolation": "serializable"},
+  "begin_default": {"conn": 3, "read_only": false, "isolation": null},
   "execute_table": {"cursor": 7, "shape": {"kind": "table", "fields": [{"name": "ID", "logical": "Decimal", "nullable": false, "native_type": "NUMBER"}, {"name": "NAME", "logical": "Str", "nullable": true}]}},
   "execute_ack": {"cursor": 0, "shape": {"kind": "ack", "affected": 3}},
   "fetch_rows": {"batch": {"rows": [["1", "SCOTT"], ["2", null]]}},

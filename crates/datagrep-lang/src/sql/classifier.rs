@@ -26,6 +26,8 @@ fn is_word_continue(b: u8) -> bool {
 fn significant_lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
     let chunks = lex_chunks(stmt, dialect);
     let bytes = stmt.as_bytes();
+    // Snowflake names such as `SYSTEM$CANCEL_QUERY` carry a `$`, which must not split off a vetted tail.
+    let dollar_words = dialect == SqlDialect::Snowflake;
     let mut out = Vec::new();
     for chunk in chunks {
         let range = match chunk {
@@ -47,7 +49,8 @@ fn significant_lexemes(stmt: &str, dialect: SqlDialect) -> Vec<Lexeme<'_>> {
             } else if is_word_start(b) {
                 let start = i;
                 i += 1;
-                while i < end && is_word_continue(bytes[i]) {
+                while i < end && (is_word_continue(bytes[i]) || (dollar_words && bytes[i] == b'$'))
+                {
                     i += 1;
                 }
                 out.push(Lexeme::Word(&stmt[start..i]));
@@ -80,8 +83,34 @@ pub fn classify(stmt: &str, dialect: SqlDialect) -> StatementClass {
         StatementClass::Read if dialect == SqlDialect::Postgres && has_plain_backslash(stmt) => {
             StatementClass::Unknown
         }
+        StatementClass::Read if hides_more(stmt, &toks, dialect) => StatementClass::Unknown,
         class => class,
     }
+}
+
+// What a cloud warehouse runs or reads beyond the tokens: stages, chained statements, pipes and sequences.
+fn hides_more(stmt: &str, toks: &[Lexeme<'_>], dialect: SqlDialect) -> bool {
+    let marks: &[&str] = match dialect {
+        // `@stage` reads files outside the database, and `->>` runs the next statement on this one's result.
+        SqlDialect::Snowflake => &["@", "->>"],
+        SqlDialect::Bigquery => &["|>"],
+        _ => return false,
+    };
+    let nextval = dialect == SqlDialect::Snowflake
+        && toks
+            .iter()
+            .any(|t| matches!(t, Lexeme::Word(w) if w.eq_ignore_ascii_case("NEXTVAL")));
+    // Whether these servers nest block comments is not pinned down, so a nested opener proves nothing.
+    nextval
+        || lex_chunks(stmt, dialect)
+            .into_iter()
+            .any(|chunk| match chunk {
+                Chunk::Code(r) => marks.iter().any(|m| stmt[r.clone()].contains(m)),
+                Chunk::Comment(r) => stmt[r]
+                    .strip_prefix("/*")
+                    .is_some_and(|body| body.contains("/*")),
+                _ => false,
+            })
 }
 
 // With standard_conforming_strings off the server reads `\'` in a plain '' string as an escaped quote.
@@ -277,6 +306,33 @@ fn classify_trino(toks: &[Lexeme<'_>], idx: usize, first: &str) -> Option<Statem
     }
 }
 
+// Snowflake statements outside the shared table; `None` falls through to it.
+fn classify_snowflake(toks: &[Lexeme<'_>], idx: usize, first: &str) -> Option<StatementClass> {
+    use StatementClass::*;
+    let hit = |set: &[&str]| set.iter().any(|k| first.eq_ignore_ascii_case(k));
+    let next = |set: &[&str]| matches!(toks.get(idx + 1), Some(Lexeme::Word(w)) if set.iter().any(|k| w.eq_ignore_ascii_case(k)));
+    if hit(&["DESCRIBE", "DESC"]) {
+        Some(prove_read(&toks[idx..], SqlDialect::Snowflake))
+    } else if hit(&["PUT", "GET", "REMOVE", "RM", "CALL", "EXECUTE"]) {
+        // PUT and GET move files between this machine and a stage; EXECUTE runs a string, task or alert.
+        Some(Write)
+    } else if hit(&["UNDROP"]) {
+        Some(Ddl)
+    } else if hit(&["ALTER"]) && next(&["SESSION", "WAREHOUSE", "ACCOUNT", "USER"]) {
+        Some(Admin)
+    } else {
+        None
+    }
+}
+
+// GoogleSQL statements outside the shared table; scripting and DECLARE stay Unknown.
+fn classify_bigquery(first: &str) -> Option<StatementClass> {
+    ["EXPORT", "LOAD", "CALL", "EXECUTE"]
+        .iter()
+        .any(|k| first.eq_ignore_ascii_case(k))
+        .then_some(StatementClass::Write)
+}
+
 fn classify_from(toks: &[Lexeme<'_>], idx: usize, dialect: SqlDialect) -> (StatementClass, usize) {
     let Some(Lexeme::Word(first)) = toks.get(idx) else {
         return (StatementClass::Unknown, idx);
@@ -297,6 +353,16 @@ fn classify_from(toks: &[Lexeme<'_>], idx: usize, dialect: SqlDialect) -> (State
     }
     if dialect == SqlDialect::Trino {
         if let Some(class) = classify_trino(toks, idx, first) {
+            return (class, toks.len());
+        }
+    }
+    if dialect == SqlDialect::Snowflake {
+        if let Some(class) = classify_snowflake(toks, idx, first) {
+            return (class, toks.len());
+        }
+    }
+    if dialect == SqlDialect::Bigquery {
+        if let Some(class) = classify_bigquery(first) {
             return (class, toks.len());
         }
     }
@@ -331,8 +397,14 @@ fn classify_explain(toks: &[Lexeme<'_>], mut idx: usize, dialect: SqlDialect) ->
     {
         idx += 1;
     }
+    // Snowflake's `EXPLAIN USING TEXT` names an output format.
+    if dialect == SqlDialect::Snowflake
+        && matches!(toks.get(idx), Some(Lexeme::Word(w)) if w.eq_ignore_ascii_case("USING"))
+    {
+        idx += 2;
+    }
     let analyze = toks[start..idx].iter().any(is_analyze);
-    if dialect == SqlDialect::Trino {
+    if matches!(dialect, SqlDialect::Trino | SqlDialect::Snowflake) {
         // Planning alone resolves table functions, so even a plain EXPLAIN needs a proven statement.
         return match classify_from(toks, idx, dialect).0 {
             StatementClass::Read if analyze => StatementClass::Unknown,
@@ -895,6 +967,133 @@ const TRINO_PURE_FUNCTIONS: &[&str] = &[
     "zip_with",
 ];
 
+// Snowflake built-ins and clauses with no side effects; `TABLE(...)`, `SYSTEM$...` and `IDENTIFIER(...)` are never here.
+const SNOWFLAKE_PURE_FUNCTIONS: &[&str] = &[
+    "approx_count_distinct",
+    "array_construct",
+    "array_contains",
+    "array_size",
+    "array_slice",
+    "arrayagg",
+    "at",
+    "before",
+    "boolor_agg",
+    "booland_agg",
+    "contains",
+    "current_account",
+    "current_region",
+    "current_role",
+    "current_user",
+    "current_warehouse",
+    "date_from_parts",
+    "dateadd",
+    "dayname",
+    "div0",
+    "endswith",
+    "equal_null",
+    "flatten",
+    "get",
+    "get_path",
+    "hash",
+    "iff",
+    "is_null_value",
+    "listagg",
+    "median",
+    "monthname",
+    "nvl",
+    "nvl2",
+    "object_construct",
+    "object_keys",
+    "parse_json",
+    "pivot",
+    "ratio_to_report",
+    "regexp_count",
+    "regexp_instr",
+    "sample",
+    "split",
+    "square",
+    "startswith",
+    "strtok",
+    "tablesample",
+    "timeadd",
+    "timediff",
+    "timestamp_from_parts",
+    "to_array",
+    "to_boolean",
+    "to_decimal",
+    "to_double",
+    "to_object",
+    "to_time",
+    "to_timestamp_ltz",
+    "to_timestamp_ntz",
+    "to_timestamp_tz",
+    "to_varchar",
+    "to_variant",
+    "try_parse_json",
+    "try_to_date",
+    "try_to_number",
+    "try_to_timestamp",
+    "unpivot",
+    "uuid_string",
+    "zeroifnull",
+];
+
+// GoogleSQL built-ins and clauses with no side effects; anything qualified, as `SAFE.` or `ML.` are, never vets.
+const BIGQUERY_PURE_FUNCTIONS: &[&str] = &[
+    "approx_count_distinct",
+    "approx_quantiles",
+    "approx_top_count",
+    "array_concat",
+    "countif",
+    "current_datetime",
+    "date_diff",
+    "datetime_add",
+    "datetime_diff",
+    "datetime_sub",
+    "datetime_trunc",
+    "ends_with",
+    "farm_fingerprint",
+    "format_date",
+    "format_datetime",
+    "format_timestamp",
+    "from_base64",
+    "generate_array",
+    "generate_date_array",
+    "generate_uuid",
+    "ieee_divide",
+    "json_extract_scalar",
+    "json_query",
+    "logical_and",
+    "logical_or",
+    "parse_date",
+    "parse_datetime",
+    "parse_json",
+    "parse_timestamp",
+    "pivot",
+    "regexp_contains",
+    "regexp_extract",
+    "regexp_extract_all",
+    "safe_cast",
+    "safe_divide",
+    "sha256",
+    "sha512",
+    "split",
+    "struct",
+    "timestamp_add",
+    "timestamp_diff",
+    "timestamp_micros",
+    "timestamp_millis",
+    "timestamp_seconds",
+    "timestamp_sub",
+    "timestamp_trunc",
+    "to_base64",
+    "to_json_string",
+    "unix_micros",
+    "unix_millis",
+    "unix_seconds",
+    "unpivot",
+];
+
 // SELECT/VALUES is Read only when proven: INTO or a locking clause is a Write, an unvetted call is Unknown.
 fn prove_read(toks: &[Lexeme<'_>], dialect: SqlDialect) -> StatementClass {
     let word_at = |i: usize| match toks.get(i) {
@@ -930,6 +1129,8 @@ fn prove_read(toks: &[Lexeme<'_>], dialect: SqlDialect) -> StatementClass {
                     || listed(PURE_FUNCTIONS, w)
                     || (dialect == SqlDialect::Clickhouse && CLICKHOUSE_PURE_FUNCTIONS.contains(&w))
                     || (dialect == SqlDialect::Trino && listed(TRINO_PURE_FUNCTIONS, w))
+                    || (dialect == SqlDialect::Snowflake && listed(SNOWFLAKE_PURE_FUNCTIONS, w))
+                    || (dialect == SqlDialect::Bigquery && listed(BIGQUERY_PURE_FUNCTIONS, w))
             });
         if !vetted {
             class = StatementClass::Unknown;
@@ -1585,5 +1786,204 @@ mod tests {
         assert_ne!(trino("SELECT $$, sleep(1) $$"), Read);
         // Block comments do not nest, so the text after the first `*/` is code.
         assert_ne!(trino("SELECT 1 /* /* */, sleep(1) /* */"), Read);
+    }
+
+    fn snowflake(stmt: &str) -> StatementClass {
+        super::classify(stmt, SqlDialect::Snowflake)
+    }
+
+    #[test]
+    fn snowflake_statements_that_run_load_or_change_something_are_not_reads() {
+        for (stmt, want) in [
+            ("COPY INTO t FROM @stage", Write),
+            ("COPY INTO @stage FROM (SELECT * FROM t)", Write),
+            ("PUT file:///tmp/data.csv @~", Write),
+            ("GET @~/data.csv file:///tmp/", Write),
+            ("REMOVE @~/data.csv", Write),
+            ("CALL db.s.proc(1)", Write),
+            ("EXECUTE IMMEDIATE 'DROP TABLE t'", Write),
+            ("EXECUTE IMMEDIATE $$SELECT 1$$", Write),
+            ("EXECUTE TASK t", Write),
+            ("CREATE TABLE t AS SELECT * FROM u", Ddl),
+            ("CREATE OR REPLACE TEMPORARY TABLE t (x int)", Ddl),
+            (
+                "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE",
+                Write,
+            ),
+            ("UNDROP TABLE t", Ddl),
+            ("ALTER SESSION SET QUERY_TAG = 'x'", Admin),
+            ("ALTER WAREHOUSE wh RESUME", Admin),
+            ("ALTER USER SET RSA_PUBLIC_KEY = 'x'", Admin),
+            ("ALTER TABLE t ADD COLUMN y int", Ddl),
+            ("USE DATABASE prod", Unknown),
+            ("USE ROLE accountadmin", Unknown),
+            ("USE SECONDARY ROLES ALL", Unknown),
+            ("LIST @stage", Unknown),
+            ("DECLARE x INT DEFAULT 1; BEGIN RETURN x; END", Unknown),
+            ("BEGIN DELETE FROM t; END", Tcl),
+            ("EXPLAIN INSERT INTO t VALUES (1)", Write),
+            ("EXPLAIN USING TEXT DELETE FROM t", Write),
+            ("SET x = (SELECT 1)", Admin),
+        ] {
+            assert_eq!(snowflake(stmt), want, "{stmt}");
+        }
+    }
+
+    #[test]
+    fn snowflake_stages_system_functions_and_chains_are_never_proven_reads() {
+        for stmt in [
+            // RESULT_SCAN reads a cached result by query id, so neither the tables behind it nor its gate are visible.
+            "SELECT * FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
+            "SELECT * FROM TABLE(GENERATOR(ROWCOUNT => 10))",
+            "SELECT SYSTEM$CANCEL_ALL_QUERIES(1)",
+            "SELECT SYSTEM$COUNT(1)",
+            "SELECT my$count(1)",
+            "SELECT * FROM IDENTIFIER('prod.public.t')",
+            "SELECT $1 FROM @my_stage/data.csv",
+            "SELECT * FROM @~",
+            "SHOW TABLES ->> SELECT * FROM $1",
+            "SELECT 1 ->> DELETE FROM t",
+            "SELECT seq1.NEXTVAL",
+            "SELECT nextval FROM t",
+            "SELECT ext_fn(x) FROM t",
+            "SELECT db.s.udf(x) FROM t",
+            "SELECT 1; DROP TABLE t",
+            "SELECT 1 /* /* */, SYSTEM$WAIT(1) /* */",
+            "EXPLAIN SELECT SYSTEM$WAIT(1)",
+        ] {
+            assert_ne!(snowflake(stmt), Read, "{stmt}");
+        }
+    }
+
+    #[test]
+    fn snowflake_quoting_hides_nothing() {
+        // A backslash escapes the quote, so the quote after it closes the string and the call is code.
+        assert_ne!(snowflake(r"SELECT 'a\'', SYSTEM$WAIT(1) -- '"), Read);
+        // `//` is a comment, so a quote inside it opens nothing.
+        assert_ne!(snowflake("SELECT 1 // '\n, SYSTEM$WAIT(1) -- '"), Read);
+        assert_eq!(snowflake("SELECT 1 // , SYSTEM$WAIT(1)"), Read);
+        assert_eq!(snowflake("SELECT $$it's SYSTEM$WAIT(1)$$ FROM t"), Read);
+        assert_eq!(snowflake(r"SELECT 'a\'b', 'it''s' FROM t"), Read);
+    }
+
+    #[test]
+    fn snowflake_reads_are_proven() {
+        for stmt in [
+            "SELECT 1",
+            "select * from analytics.public.orders where id = 1",
+            "SELECT * FROM db..t",
+            "SELECT \"Name\" FROM \"Db\".\"S\".\"T\"",
+            "SELECT IFF(x > 1, 'a', 'b'), NVL(y, 0), DATEADD(day, 1, d), TO_VARCHAR(z) FROM t",
+            "SELECT f.value FROM t, LATERAL FLATTEN(input => t.arr) f",
+            "SELECT * FROM t AT(OFFSET => -60)",
+            "SELECT * FROM t SAMPLE (10)",
+            "SELECT LISTAGG(n, ',') WITHIN GROUP (ORDER BY n) FROM t",
+            "SELECT CURRENT_ROLE(), CURRENT_WAREHOUSE()",
+            "SELECT $var",
+            "WITH x AS (SELECT 1 AS a) SELECT a FROM x",
+            "SHOW TABLES IN SCHEMA analytics.public",
+            "SHOW GRANTS TO ROLE analyst",
+            "DESCRIBE TABLE analytics.public.orders",
+            "DESC VIEW v",
+            "EXPLAIN SELECT * FROM t",
+            "EXPLAIN USING JSON SELECT * FROM t",
+            "SELECT 1;",
+        ] {
+            assert_eq!(snowflake(stmt), Read, "{stmt}");
+        }
+    }
+
+    fn bigquery(stmt: &str) -> StatementClass {
+        super::classify(stmt, SqlDialect::Bigquery)
+    }
+
+    #[test]
+    fn bigquery_dml_ddl_exports_and_scripts_are_not_reads() {
+        for (stmt, want) in [
+            ("INSERT INTO ds.t (x) VALUES (1)", Write),
+            ("INSERT ds.t (x) VALUES (1)", Write),
+            ("DELETE FROM ds.t WHERE true", Write),
+            ("DELETE ds.t WHERE true", Write),
+            ("UPDATE ds.t SET x = 1 WHERE true", Write),
+            (
+                "MERGE ds.t USING ds.u ON t.id = u.id WHEN MATCHED THEN DELETE",
+                Write,
+            ),
+            ("TRUNCATE TABLE ds.t", Ddl),
+            ("CREATE TABLE ds.t AS SELECT 1 AS x", Ddl),
+            (
+                "CREATE TEMP FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS r'''return x'''",
+                Ddl,
+            ),
+            ("DROP TABLE ds.t", Ddl),
+            (
+                "EXPORT DATA OPTIONS(uri='gs://b/*.csv', format='CSV') AS SELECT * FROM ds.t",
+                Write,
+            ),
+            (
+                "LOAD DATA INTO ds.t FROM FILES(format='CSV', uris=['gs://b/x.csv'])",
+                Write,
+            ),
+            ("CALL ds.proc()", Write),
+            ("EXECUTE IMMEDIATE 'DELETE FROM ds.t WHERE true'", Write),
+            ("DECLARE x INT64 DEFAULT 1", Unknown),
+            ("SET x = 2", Admin),
+            ("SET @@dataset_id = 'prod'", Admin),
+            ("BEGIN SELECT 1; END", Tcl),
+            ("BEGIN TRANSACTION", Tcl),
+            ("ASSERT (SELECT COUNT(*) FROM ds.t) > 0", Unknown),
+            ("FOR r IN (SELECT 1 AS x) DO SELECT r.x; END FOR", Unknown),
+        ] {
+            assert_eq!(bigquery(stmt), want, "{stmt}");
+        }
+    }
+
+    #[test]
+    fn bigquery_remote_and_qualified_calls_are_never_proven_reads() {
+        for stmt in [
+            "SELECT * FROM EXTERNAL_QUERY('conn', 'DELETE FROM users')",
+            "SELECT * FROM ML.PREDICT(MODEL ds.m, (SELECT 1 AS x))",
+            "SELECT ds.remote_fn(x) FROM ds.t",
+            "SELECT SAFE.PARSE_DATE('%Y', '2020')",
+            "SELECT `fn`(1)",
+            "SELECT * FROM ds.t |> WHERE x > 1",
+            "SELECT 1; DELETE FROM ds.t WHERE true",
+            "SELECT 1 /* /* */, ds.f(1) /* */",
+            "SELECT * FROM ds.t TABLESAMPLE SYSTEM (10 PERCENT)",
+        ] {
+            assert_ne!(bigquery(stmt), Read, "{stmt}");
+        }
+    }
+
+    #[test]
+    fn bigquery_quoting_hides_nothing() {
+        // Double quotes make a string with backslash escapes and no doubled quote, so the call is code.
+        assert_ne!(bigquery(r#"SELECT "a\"", ds.f(1) -- ""#), Read);
+        assert_ne!(bigquery("SELECT '''x''', ds.f(1)"), Read);
+        // `#` starts a comment.
+        assert_eq!(bigquery("SELECT 1 # , ds.f(1)"), Read);
+        assert_eq!(bigquery("SELECT '''it's ds.f(1)''' AS x"), Read);
+        assert_eq!(bigquery(r#"SELECT "it\"s ds.f(1)" AS x"#), Read);
+    }
+
+    #[test]
+    fn bigquery_reads_are_proven() {
+        for stmt in [
+            "SELECT 1",
+            "SELECT * FROM `my-project.ds.t` WHERE x = 'a'",
+            "SELECT * FROM my-project.ds.t",
+            "SELECT * EXCEPT (x) REPLACE (y + 1 AS y) FROM ds.t",
+            "SELECT AS STRUCT 1 AS a",
+            "SELECT STRUCT(1 AS a), ARRAY(SELECT 1), [1, 2]",
+            "SELECT * FROM ds.t, UNNEST(arr) AS a",
+            "SELECT COUNTIF(x > 1), SAFE_DIVIDE(a, b), TIMESTAMP_TRUNC(ts, DAY) FROM ds.t",
+            "SELECT * FROM ds.t FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)",
+            "SELECT * FROM ds.INFORMATION_SCHEMA.TABLES",
+            "WITH x AS (SELECT 1 AS a) SELECT a FROM x",
+            "SELECT * FROM ds.t PIVOT (SUM(v) FOR k IN ('a', 'b'))",
+            "SELECT 1;",
+        ] {
+            assert_eq!(bigquery(stmt), Read, "{stmt}");
+        }
     }
 }

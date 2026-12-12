@@ -44,6 +44,8 @@ private slots:
     void onCheckEnforcement();  // datagrep_connection_info_json for this profile
     void onTestConnection();    // datagrep_connection_test_json, off the GUI thread
     void onTestFinished();
+    void onInstallEngine();     // datagrep_engine_install_json, off the GUI thread
+    void onInstallFinished();
     void onAccept();
 
 private:
@@ -58,6 +60,7 @@ private:
 
     void buildUi();
     void showError(const QString& text);  // sets + shows; hidden while empty
+    void reshapeInstall();
     void seedForEdit(const QString& name);
     void applyFieldsToUi(const Fields& f);   // fields -> widgets (no URL round-trip)
     Fields fieldsFromUi() const;
@@ -120,6 +123,12 @@ private:
     QLabel* testResultLabel_;
     // first = result JSON, second = the driver's failure message
     QFutureWatcher<QPair<QString, QString>>* testWatcher_;
+
+    QPushButton* installButton_;
+    QLabel* installLabel_;
+    // the driver's failure message, empty on success
+    QFutureWatcher<QString>* installWatcher_;
+    QString installingId_;
 
     QPushButton* enforcementButton_;
     QLabel* enforcementLabel_;

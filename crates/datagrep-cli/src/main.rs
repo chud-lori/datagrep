@@ -10,7 +10,7 @@ mod value_text;
 
 use clap::Parser;
 
-use cli::{Cli, Command, HistoryCommand, ProfilesCommand};
+use cli::{Cli, Command, EnginesCommand, HistoryCommand, ProfilesCommand};
 use context::Context;
 use exit::{CliError, ExitKind};
 
@@ -107,5 +107,9 @@ async fn run_command(ctx: &Context, command: Command) -> Result<(), CliError> {
             } => cmd::history::search(ctx, &text, limit, profile.as_deref()).await,
         },
         Command::Doctor(args) => cmd::doctor::run(ctx, &args).await,
+        Command::Engines { command } => match command {
+            EnginesCommand::List => cmd::engines::list(),
+            EnginesCommand::Install { id } => cmd::engines::install(&id).await,
+        },
     }
 }

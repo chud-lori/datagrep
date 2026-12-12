@@ -77,6 +77,10 @@ func TestFrames(t *testing.T) {
 	encoded := map[string]any{
 		"hello": wire.HelloReply{Protocol: 1, Engine: "oracle", EngineVersion: "0.5.4",
 			Language: wire.LanguageUnclassified, Caps: wire.CapServerCancel | wire.CapSchemaDeclared | wire.CapPositionalParams},
+		"hello_trino": wire.HelloReply{Protocol: 1, Engine: "trino", EngineVersion: "0.5.4", Language: wire.LanguageTrino,
+			Caps: wire.CapTransactions | wire.CapServerCancel | wire.CapSchemaDeclared | wire.CapReadOnlySession | wire.CapPositionalParams},
+		"begin":         wire.BeginParams{Conn: 3, ReadOnly: true, Isolation: str("serializable")},
+		"begin_default": wire.BeginParams{Conn: 3},
 		"execute_table": wire.ExecuteReply{Cursor: 7, Shape: wire.Table([]wire.Field{
 			{Name: "ID", Logical: wire.Decimal, NativeType: str("NUMBER")},
 			{Name: "NAME", Logical: wire.Str, Nullable: true},

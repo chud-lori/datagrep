@@ -17,8 +17,10 @@ use datagrep_api::error::DbError;
 
 use crate::breaker::Breaker;
 use crate::connection::SidecarConnection;
-use crate::manifest::EngineManifest;
+use crate::install;
+use crate::manifest::{EngineManifest, TLS_FILES};
 use crate::process::{Process, Spawn};
+use crate::tunnel::{Dial, TUNNEL_KEY};
 use crate::wire::{config_json, ConnectReply};
 
 pub struct SidecarDriver {
@@ -89,6 +91,7 @@ impl SidecarDriver {
         &self,
         fingerprint: u64,
         secrets: Vec<String>,
+        tunnel: Option<Dial>,
     ) -> Result<Arc<Process>, DbError> {
         let mut processes = self.processes.lock().await;
         processes.retain(|_, weak| weak.strong_count() > 0);
@@ -112,6 +115,7 @@ impl SidecarDriver {
             secrets,
             linger: self.linger,
             crashes: Some((self.crashes.clone(), fingerprint)),
+            tunnel,
         })
         .await?;
         self.check_handshake(&process)?;
@@ -150,39 +154,53 @@ impl SidecarDriver {
     }
 }
 
-// DATAGREP_SIDECAR_DIR, then the bundle layout for this OS, then next to the executable.
+// DATAGREP_SIDECAR_DIR, then the bundle layout for this OS, then next to the executable, then the download cache.
 fn locate_program(manifest: &EngineManifest) -> Result<PathBuf, DbError> {
     let candidates = candidates(
-        manifest.program,
+        manifest,
         std::env::var_os("DATAGREP_SIDECAR_DIR").map(PathBuf::from),
         std::env::current_exe()
             .and_then(std::fs::canonicalize)
             .ok()
             .and_then(|exe| exe.parent().map(PathBuf::from)),
     );
-    candidates
-        .iter()
-        .find(|p| p.is_file())
-        .cloned()
-        .ok_or_else(|| {
-            let looked: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
-            DbError::Connect(format!(
-                "the {} engine is not installed (looked for {})",
-                manifest.display_name,
-                looked.join(", ")
-            ))
-        })
+    if let Some(found) = candidates.iter().find(|p| p.is_file()) {
+        return Ok(found.clone());
+    }
+    if let Some(found) = install::cached(manifest).map_err(DbError::Connect)? {
+        return Ok(found);
+    }
+    let looked: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
+    Err(DbError::Connect(format!(
+        "the {} engine is not installed (looked for {})",
+        manifest.display_name,
+        looked.join(", ")
+    )))
 }
 
-fn candidates(name: &str, override_dir: Option<PathBuf>, exe_dir: Option<PathBuf>) -> Vec<PathBuf> {
+pub fn is_installed(manifest: &EngineManifest) -> bool {
+    locate_program(manifest).is_ok()
+}
+
+fn candidates(
+    manifest: &EngineManifest,
+    override_dir: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let name = manifest.program;
     let mut out: Vec<PathBuf> = override_dir.into_iter().map(|d| d.join(name)).collect();
     if let Some(dir) = exe_dir {
-        let bundled = if cfg!(target_os = "macos") {
-            dir.join("../Helpers")
+        if cfg!(target_os = "macos") {
+            out.push(dir.join("../Helpers").join(name));
         } else {
-            dir.join("../lib/datagrep/sidecars")
-        };
-        out.push(bundled.join(name));
+            out.push(dir.join("../lib/datagrep/sidecars").join(name));
+            // Where a Flatpak engine extension mounts.
+            out.push(
+                dir.join("../lib/datagrep/engines")
+                    .join(manifest.id)
+                    .join(name),
+            );
+        }
         out.push(dir.join(name));
     }
     out
@@ -232,14 +250,28 @@ impl Driver for SidecarDriver {
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect();
 
-        let process = self
-            .process_for(self.fingerprint(&config, &secrets), secret_values)
-            .await?;
+        let fingerprint = self.fingerprint(&config, &secrets);
+        // A profile that asks for a tunnel gets it or no connection: never a direct dial.
+        let tunnel = match config.remove(TUNNEL_KEY) {
+            None => None,
+            Some(token) => Some(token.as_str().and_then(crate::tunnel::lookup).ok_or_else(
+                || {
+                    DbError::Connect(
+                        "the SSH tunnel for this connection is not open; reconnect the profile"
+                            .into(),
+                    )
+                },
+            )?),
+        };
+        let tunnelled = tunnel.is_some();
+
+        let process = self.process_for(fingerprint, secret_values, tunnel).await?;
         let conn = process.next_conn();
         let params = json!({
             "conn": conn,
             "config": config,
             "secrets": secrets,
+            "tunnel": tunnelled,
             "connect_timeout_ms": ctx.connect_timeout.map(|d| d.as_millis() as u64),
             "application_name": ctx.application_name.as_deref(),
         });
@@ -258,7 +290,7 @@ impl Driver for SidecarDriver {
     }
 }
 
-// scheme://user:password@host:port/<path_key>[/<second path key>][?secure=true]
+// scheme://user:password@host:port/<path_key>[/<second path key>][?secure=true&<option>=<value>][&tls_ca=<path>...]
 pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfig, ConfigError> {
     let invalid = |reason: &str| ConfigError::InvalidUrl {
         reason: reason.to_string(),
@@ -266,6 +298,11 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| invalid("expected scheme://"))?;
+    if scheme.ends_with("+ssc") {
+        return Err(invalid(&format!(
+            "`{scheme}` skips certificate verification, which datagrep never does; use `+s`"
+        )));
+    }
     if !manifest.url_schemes.contains(&scheme) {
         return Err(invalid(&format!(
             "`{scheme}` is not a {} URL",
@@ -275,7 +312,7 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
     let rest = rest.split('#').next().unwrap_or("");
     let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let tls = url_tls(query)?;
+    let tls = url_tls(query)? || scheme.ends_with("+s");
     if tls && manifest.tls_port.is_none() {
         return Err(invalid(&format!(
             "the URL asks for TLS, which the {} engine does not offer yet",
@@ -310,9 +347,12 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
         },
     };
     if host.is_empty() {
-        return Err(invalid("missing host"));
+        return Err(invalid(&format!(
+            "missing {}",
+            manifest.host_label.to_lowercase()
+        )));
     }
-    values.insert("host".into(), ConfigValue::Str(host.to_string()));
+    values.insert(manifest.host_key.into(), ConfigValue::Str(host.to_string()));
     values.insert("port".into(), ConfigValue::Num(f64::from(port)));
     let keys = manifest.path_keys();
     let segments = path.splitn(keys.clone().count(), '/');
@@ -321,6 +361,18 @@ pub fn parse_url(manifest: &EngineManifest, url: &str) -> Result<ConnectionConfi
     }
     if manifest.tls_port.is_some() {
         values.insert("tls".into(), ConfigValue::Bool(tls));
+    }
+    let tls_files: &[(&str, &str)] = if manifest.tls_files { &TLS_FILES } else { &[] };
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let known = manifest
+            .options
+            .iter()
+            .chain(tls_files)
+            .any(|(k, _)| *k == key);
+        if known && !value.is_empty() {
+            values.insert(key.to_string(), ConfigValue::Str(percent_decode(value)?));
+        }
     }
     Ok(ConnectionConfig {
         driver: Arc::from(manifest.id),
@@ -376,7 +428,7 @@ fn percent_decode(s: &str) -> Result<String, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{CLICKHOUSE, ORACLE, TRINO};
+    use crate::manifest::{BIGQUERY, CASSANDRA, CLICKHOUSE, ETCD, NEO4J, ORACLE, SNOWFLAKE, TRINO};
 
     #[test]
     fn oracle_urls_fill_the_schema_fields() {
@@ -465,11 +517,142 @@ mod tests {
     }
 
     #[test]
+    fn a_cassandra_url_names_the_keyspace_and_keeps_tls_on_the_native_port() {
+        let auth = ["app", "pw"].join(":");
+        let cfg = parse_url(&CASSANDRA, &format!("cassandra://{auth}@h/shop?tls=true")).unwrap();
+        assert_eq!(cfg.values["database"], ConfigValue::Str("shop".into()));
+        assert_eq!(cfg.values["port"], ConfigValue::Num(9042.0));
+        assert_eq!(cfg.values["tls"], ConfigValue::Bool(true));
+        assert!(parse_url(&CASSANDRA, "cassandra://h/shop?tls=maybe").is_err());
+    }
+
+    #[test]
+    fn a_neo4j_plus_s_url_turns_tls_on_and_plus_ssc_is_refused() {
+        let auth = ["neo4j", "pw"].join(":");
+        let tls = parse_url(&NEO4J, &format!("neo4j+s://{auth}@db.example.com/movies")).unwrap();
+        assert_eq!(tls.values["tls"], ConfigValue::Bool(true));
+        assert_eq!(tls.values["database"], ConfigValue::Str("movies".into()));
+        assert_eq!(tls.values["port"], ConfigValue::Num(7687.0));
+        let bolt = parse_url(&NEO4J, "bolt+s://h").unwrap();
+        assert_eq!(bolt.values["tls"], ConfigValue::Bool(true));
+        let plain = parse_url(&NEO4J, "bolt://h:7688").unwrap();
+        assert_eq!(plain.values["tls"], ConfigValue::Bool(false));
+        for url in ["neo4j+ssc://h", "bolt+ssc://h/db"] {
+            let err = parse_url(&NEO4J, url).unwrap_err().to_string();
+            assert!(err.contains("verification"), "{url}: {err}");
+        }
+        assert_eq!(
+            NEO4J.browse_statement(&["Per`son".into()], 500),
+            "MATCH (n:`Per``son`) RETURN elementId(n) AS id, labels(n) AS labels, \
+             properties(n) AS properties LIMIT 500"
+        );
+    }
+
+    #[test]
+    fn an_etcd_url_names_the_prefix_and_the_tls_files() {
+        let cfg = parse_url(
+            &ETCD,
+            "etcd://h/app%2F?tls=true&tls_ca=%2Fetc%2Fca.pem&tls_cert=c.pem&tls_key=k.pem&other=x",
+        )
+        .unwrap();
+        assert_eq!(cfg.values["database"], ConfigValue::Str("app/".into()));
+        assert_eq!(cfg.values["tls"], ConfigValue::Bool(true));
+        assert_eq!(cfg.values["port"], ConfigValue::Num(2379.0));
+        assert_eq!(cfg.values["tls_ca"], ConfigValue::Str("/etc/ca.pem".into()));
+        assert_eq!(cfg.values["tls_cert"], ConfigValue::Str("c.pem".into()));
+        assert_eq!(cfg.values["tls_key"], ConfigValue::Str("k.pem".into()));
+        assert!(!cfg.values.contains_key("other"));
+        let keys: Vec<String> = ETCD
+            .config_schema()
+            .fields
+            .iter()
+            .map(|f| f.key.to_string())
+            .collect();
+        for key in ["tls", "tls_ca", "tls_cert", "tls_key"] {
+            assert!(keys.contains(&key.to_string()), "{keys:?}");
+        }
+        assert!(!TRINO
+            .config_schema()
+            .fields
+            .iter()
+            .any(|f| &*f.key == "tls_ca"));
+        assert!(!parse_url(&TRINO, "trino://u@h/c?tls_ca=x")
+            .unwrap()
+            .values
+            .contains_key("tls_ca"));
+        assert_eq!(
+            ETCD.browse_statement(&["app/a \"b\" \\c".into()], 500),
+            r#"get "app/a \"b\" \\c""#
+        );
+    }
+
+    #[test]
+    fn cloud_urls_fill_the_account_or_project_and_their_options() {
+        let s = |cfg: &ConnectionConfig, k: &str| match cfg.values.get(k) {
+            Some(ConfigValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let url = "snowflake://alice@myorg-acct/analytics/public?warehouse=WH&role=R%201&authenticator=snowflake_jwt";
+        let sf = parse_url(&SNOWFLAKE, url).unwrap();
+        assert_eq!(s(&sf, "account").as_deref(), Some("myorg-acct"));
+        assert_eq!(s(&sf, "host"), None);
+        assert_eq!(s(&sf, "database").as_deref(), Some("analytics"));
+        assert_eq!(s(&sf, "schema").as_deref(), Some("public"));
+        assert_eq!(s(&sf, "warehouse").as_deref(), Some("WH"));
+        assert_eq!(s(&sf, "role").as_deref(), Some("R 1"));
+        assert_eq!(s(&sf, "authenticator").as_deref(), Some("snowflake_jwt"));
+        assert!(!sf.values.contains_key("tls"));
+        let bq = parse_url(
+            &BIGQUERY,
+            "bigquery://my-project/sales?maximum_bytes_billed=1000&x=y",
+        )
+        .unwrap();
+        assert_eq!(s(&bq, "project").as_deref(), Some("my-project"));
+        assert_eq!(s(&bq, "dataset").as_deref(), Some("sales"));
+        assert_eq!(s(&bq, "maximum_bytes_billed").as_deref(), Some("1000"));
+        assert_eq!(s(&bq, "x"), None);
+        assert!(parse_url(&BIGQUERY, "bigquery:///sales").is_err());
+        let keys: Vec<String> = SNOWFLAKE
+            .config_schema()
+            .fields
+            .iter()
+            .map(|f| f.key.to_string())
+            .collect();
+        for key in [
+            "account",
+            "warehouse",
+            "role",
+            "authenticator",
+            "database",
+            "schema",
+        ] {
+            assert!(keys.contains(&key.to_string()), "{key} in {keys:?}");
+        }
+        assert!(!keys.contains(&"host".to_string()) && !keys.contains(&"tls".to_string()));
+        assert_eq!(
+            BIGQUERY.browse_statement(&["sales".into(), "or`d\\ers".into()], 10),
+            "-- @limit 10\nSELECT * FROM `sales`.`or\\`d\\\\ers`;"
+        );
+    }
+
+    #[test]
     fn a_process_lingers_thirty_seconds_by_default() {
         assert_eq!(
             SidecarDriver::new(&CLICKHOUSE).linger,
             Duration::from_secs(30)
         );
+    }
+
+    #[test]
+    fn etcd_without_authentication_needs_no_user() {
+        let user_required = |m: &EngineManifest| {
+            m.config_schema()
+                .fields
+                .iter()
+                .any(|f| &*f.key == "user" && f.required)
+        };
+        assert!(!user_required(&ETCD));
+        assert!(user_required(&CLICKHOUSE));
     }
 
     #[test]
@@ -483,23 +666,22 @@ mod tests {
     #[test]
     fn the_override_wins_then_the_bundle_then_the_executable_dir() {
         let found = candidates(
-            "datagrep-sidecar-oracle",
+            &ORACLE,
             Some(PathBuf::from("/dev/sidecars")),
             Some(PathBuf::from("/opt/datagrep/bin")),
         );
-        let bundled = if cfg!(target_os = "macos") {
-            "/opt/datagrep/bin/../Helpers/datagrep-sidecar-oracle"
+        let bundled: &[&str] = if cfg!(target_os = "macos") {
+            &["/opt/datagrep/bin/../Helpers/datagrep-sidecar-oracle"]
         } else {
-            "/opt/datagrep/bin/../lib/datagrep/sidecars/datagrep-sidecar-oracle"
-        };
-        assert_eq!(
-            found,
-            [
-                PathBuf::from("/dev/sidecars/datagrep-sidecar-oracle"),
-                PathBuf::from(bundled),
-                PathBuf::from("/opt/datagrep/bin/datagrep-sidecar-oracle"),
+            &[
+                "/opt/datagrep/bin/../lib/datagrep/sidecars/datagrep-sidecar-oracle",
+                "/opt/datagrep/bin/../lib/datagrep/engines/oracle/datagrep-sidecar-oracle",
             ]
-        );
+        };
+        let mut expected = vec![PathBuf::from("/dev/sidecars/datagrep-sidecar-oracle")];
+        expected.extend(bundled.iter().map(PathBuf::from));
+        expected.push(PathBuf::from("/opt/datagrep/bin/datagrep-sidecar-oracle"));
+        assert_eq!(found, expected);
     }
 
     #[test]

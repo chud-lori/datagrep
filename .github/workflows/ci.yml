@@ -125,6 +125,26 @@ jobs:
           echo "DATAGREP_CLICKHOUSE=127.0.0.1:9000 datagrep ${password}" >> "${GITHUB_ENV}"
           echo "DATAGREP_CLICKHOUSE_TLS=localhost:9440 datagrep ${password} ${tls}/ca.pem" >> "${GITHUB_ENV}"
 
+      # Reachable only through SSH as `clickhouse`; the tunnel test also proves a failed tunnel never dials directly.
+      - name: Start an SSH server in front of ClickHouse
+        run: |
+          ssh_password="$(openssl rand -hex 16)"
+          echo "::add-mask::${ssh_password}"
+          docker network create datagrep-ssh
+          docker network connect --alias clickhouse datagrep-ssh clickhouse
+          docker run -d --name sshd --network datagrep-ssh -p 2222:22 -e SSHPW="${ssh_password}" alpine:3.20 sh -c \
+            'apk add --no-cache openssh >/dev/null && ssh-keygen -A >/dev/null && adduser -D tunnel &&
+             echo "tunnel:${SSHPW}" | chpasswd &&
+             exec /usr/sbin/sshd -D -e -o AllowTcpForwarding=yes -o PasswordAuthentication=yes'
+          for _ in $(seq 60); do
+            if docker logs sshd 2>&1 | grep -q 'Server listening'; then
+              break
+            fi
+            sleep 1
+          done
+          echo "DATAGREP_SSH=127.0.0.1:2222 tunnel ${ssh_password}" >> "${GITHUB_ENV}"
+          echo "DATAGREP_CLICKHOUSE_BEHIND_SSH=clickhouse:9000 datagrep ${DATAGREP_CLICKHOUSE##* }" >> "${GITHUB_ENV}"
+
       - name: Build the sidecars
         run: |
           packaging/build-sidecars.sh linux/amd64
@@ -134,7 +154,7 @@ jobs:
         run: go -C sidecar test -race -count=1 ./engines/clickhouse/
 
       - name: Rust sidecar crate against ClickHouse
-        run: cargo test -p datagrep-drv-sidecar --test clickhouse --test clickhouse_crash -- --nocapture
+        run: cargo test -p datagrep-drv-sidecar --test clickhouse --test clickhouse_crash --test clickhouse_tunnel -- --nocapture
 
   trino-sidecar:
     name: Trino sidecar (docker)
@@ -188,7 +208,11 @@ jobs:
           http-server.authentication.allow-insecure-over-http=true
           internal-communication.shared-secret=$(openssl rand -hex 32)
           EOF
-          docker run -d --name trino -p 8080:8080 -p 8443:8443 \
+          # Memory takes writes only in autocommit; Hive on a file metastore takes them inside a transaction.
+          printf 'connector.name=hive\nhive.metastore=file\nhive.metastore.catalog.dir=local:///metastore\nfs.native-local.enabled=true\nlocal.location=/tmp/hive\n' \
+            > "${tls}/hive.properties"
+          docker run -d --name trino -p 8080:8080 -p 8443:8443 --tmpfs /tmp/hive:uid=1000 \
+            -v "${tls}/hive.properties:/etc/trino/catalog/hive.properties:ro" \
             -v "${tls}/server.pem:/etc/trino/tls/server.pem:ro" \
             -v "${tls}/config.properties:/etc/trino/config.properties:ro" \
             -v "${tls}/password-authenticator.properties:/etc/trino/password-authenticator.properties:ro" \
@@ -201,6 +225,7 @@ jobs:
             sleep 1
           done
           echo "DATAGREP_TRINO=127.0.0.1:8080 datagrep" >> "${GITHUB_ENV}"
+          echo "DATAGREP_TRINO_TX_CATALOG=hive" >> "${GITHUB_ENV}"
           echo "DATAGREP_TRINO_TLS=localhost:8443 datagrep ${password} ${tls}/ca.pem" >> "${GITHUB_ENV}"
 
       - name: Build the sidecars
@@ -212,7 +237,274 @@ jobs:
         run: go -C sidecar test -race -count=1 ./engines/trino/
 
       - name: Rust sidecar crate against Trino
-        run: cargo test -p datagrep-drv-sidecar --test trino -- --nocapture
+        run: cargo test -p datagrep-drv-sidecar --test trino --test trino_txn --test trino_crash -- --nocapture
+
+  cassandra-sidecar:
+    name: Cassandra sidecar (docker)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Go (version from sidecar/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # Password auth, role permissions and client TLS (optional, on the native port) are switched on in the
+      # image's own config; the password and the TLS test CA are minted per run, so neither is committed.
+      - name: Start Cassandra
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::${password}"
+          conf="${RUNNER_TEMP}/cassandra"
+          mkdir -p "${conf}/certs"
+          cd "${conf}/certs"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=datagrep test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=keyCertSign" \
+            -keyout ca.key -out ca.pem
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout server.key -out server.csr
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > ext.cnf
+          openssl x509 -req -days 1 -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+            -extfile ext.cnf -out server.crt
+          openssl pkcs8 -topk8 -nocrypt -in server.key -out server.p8
+          cat server.p8 server.crt > server.pem
+          chmod 644 server.pem
+          docker run --rm cassandra:5.0 cat /etc/cassandra/cassandra.yaml > "${conf}/cassandra.yaml.orig"
+          awk '
+            /^authenticator: AllowAllAuthenticator/ { print "authenticator: PasswordAuthenticator"; next }
+            /^authorizer: AllowAllAuthorizer/ { print "authorizer: CassandraAuthorizer"; next }
+            /^client_encryption_options:/ { block = 1 }
+            /^[a-z]/ && !/^client_encryption_options:/ { block = 0 }
+            block && /^  enabled: false/ { print "  enabled: true"; print "  optional: true"; next }
+            block && /^  keystore: / {
+              print "  keystore: /certs/server.pem"
+              print "  ssl_context_factory:"
+              print "    class_name: org.apache.cassandra.security.PEMBasedSslContextFactory"
+              next
+            }
+            { print }' "${conf}/cassandra.yaml.orig" > "${conf}/cassandra.yaml"
+          grep -q '^authenticator: PasswordAuthenticator' "${conf}/cassandra.yaml"
+          grep -q 'PEMBasedSslContextFactory' "${conf}/cassandra.yaml"
+          docker run -d --name cassandra -p 9042:9042 \
+            -e MAX_HEAP_SIZE=768M -e HEAP_NEWSIZE=128M \
+            -e JVM_EXTRA_OPTS="-Dcassandra.skip_wait_for_gossip_to_settle=0" \
+            -v "${conf}/certs:/certs:ro" -v "${conf}/cassandra.yaml:/etc/cassandra/cassandra.yaml" \
+            cassandra:5.0
+          # The native port opens before the default superuser exists, so readiness is a real login.
+          for _ in $(seq 90); do
+            if docker exec cassandra cqlsh -u cassandra -p cassandra -e 'SELECT key FROM system.local' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          docker exec cassandra cqlsh -u cassandra -p cassandra \
+            -e "CREATE ROLE datagrep WITH PASSWORD = '${password}' AND LOGIN = true AND SUPERUSER = true"
+          # Every statement the server receives is traced, so a test can show a refused one never arrived;
+          # one node cannot serve the trace keyspace's default replication factor of 2.
+          docker exec cassandra cqlsh -u cassandra -p cassandra -e "ALTER KEYSPACE system_traces WITH \
+            replication = {'class': 'SimpleStrategy', 'replication_factor': 1}"
+          docker exec cassandra nodetool settraceprobability 1
+          echo "DATAGREP_CASSANDRA=localhost:9042 datagrep ${password}" >> "${GITHUB_ENV}"
+          echo "DATAGREP_CASSANDRA_TLS=localhost:9042 datagrep ${password} ${conf}/certs/ca.pem" >> "${GITHUB_ENV}"
+
+      - name: Build the sidecars
+        run: |
+          packaging/build-sidecars.sh linux/amd64
+          echo "DATAGREP_SIDECAR_DIR=${PWD}/dist/.sidecars/linux-amd64" >> "${GITHUB_ENV}"
+
+      - name: Go engine against Cassandra
+        run: go -C sidecar test -race -count=1 ./engines/cassandra/
+
+      - name: Rust sidecar crate against Cassandra
+        run: cargo test -p datagrep-drv-sidecar --test cassandra -- --nocapture
+
+  neo4j-sidecar:
+    name: Neo4j sidecar (docker)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Go (version from sidecar/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # One server speaks plain Bolt; a second requires TLS with a test CA minted per run.
+      - name: Start Neo4j
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::${password}"
+          tls="${RUNNER_TEMP}/neo4j-tls"
+          mkdir -p "${tls}/bolt/trusted" "${tls}/bolt/revoked"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=datagrep test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=keyCertSign" \
+            -keyout "${tls}/ca.key" -out "${tls}/ca.pem"
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" \
+            -keyout "${tls}/bolt/private.key" -out "${tls}/server.csr"
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "${tls}/ext.cnf"
+          openssl x509 -req -days 1 -in "${tls}/server.csr" -CA "${tls}/ca.pem" -CAkey "${tls}/ca.key" \
+            -CAcreateserial -extfile "${tls}/ext.cnf" -out "${tls}/bolt/public.crt"
+          chmod -R a+rX "${tls}/bolt"
+          docker run -d --name neo4j -p 7687:7687 -e "NEO4J_AUTH=neo4j/${password}" neo4j:5
+          docker run -d --name neo4j-tls -p 7688:7687 -e "NEO4J_AUTH=neo4j/${password}" \
+            -e NEO4J_server_bolt_tls__level=REQUIRED \
+            -e NEO4J_dbms_ssl_policy_bolt_enabled=true \
+            -e NEO4J_dbms_ssl_policy_bolt_base__directory=/ssl/bolt \
+            -e NEO4J_dbms_ssl_policy_bolt_client__auth=NONE \
+            -v "${tls}/bolt:/ssl/bolt:ro" neo4j:5
+          for name in neo4j neo4j-tls; do
+            for _ in $(seq 120); do
+              if docker logs "${name}" 2>&1 | grep -q 'Started.'; then
+                break
+              fi
+              sleep 1
+            done
+          done
+          echo "DATAGREP_NEO4J=127.0.0.1:7687 neo4j ${password}" >> "${GITHUB_ENV}"
+          echo "DATAGREP_NEO4J_TLS=localhost:7688 neo4j ${password} ${tls}/ca.pem" >> "${GITHUB_ENV}"
+
+      - name: Build the sidecars
+        run: |
+          packaging/build-sidecars.sh linux/amd64
+          echo "DATAGREP_SIDECAR_DIR=${PWD}/dist/.sidecars/linux-amd64" >> "${GITHUB_ENV}"
+
+      - name: Go engine against Neo4j
+        run: go -C sidecar test -race -count=1 ./engines/neo4j/
+
+      - name: Rust sidecar crate against Neo4j
+        run: cargo test -p datagrep-drv-sidecar --test neo4j -- --nocapture
+
+  etcd-sidecar:
+    name: etcd sidecar (docker)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Go (version from sidecar/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # One server is plain and open; a second requires TLS, a client certificate and a password.
+      - name: Start etcd
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::${password}"
+          tls="${RUNNER_TEMP}/etcd-tls"
+          mkdir -p "${tls}"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=datagrep test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=keyCertSign" \
+            -keyout "${tls}/ca.key" -out "${tls}/ca.pem"
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" \
+            -keyout "${tls}/server.key" -out "${tls}/server.csr"
+          printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "${tls}/server.cnf"
+          openssl x509 -req -days 1 -in "${tls}/server.csr" -CA "${tls}/ca.pem" -CAkey "${tls}/ca.key" \
+            -CAcreateserial -extfile "${tls}/server.cnf" -out "${tls}/server.pem"
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=datagrep-client" \
+            -keyout "${tls}/client.key" -out "${tls}/client.csr"
+          printf 'extendedKeyUsage=clientAuth\n' > "${tls}/client.cnf"
+          openssl x509 -req -days 1 -in "${tls}/client.csr" -CA "${tls}/ca.pem" -CAkey "${tls}/ca.key" \
+            -CAcreateserial -extfile "${tls}/client.cnf" -out "${tls}/client.pem"
+          chmod 644 "${tls}"/*.key
+          image=quay.io/coreos/etcd:v3.6.6
+          docker run -d --name etcd -p 2379:2379 "${image}" etcd \
+            --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://127.0.0.1:2379
+          docker run -d --name etcd-tls -p 2380:2379 -v "${tls}:/tls:ro" "${image}" etcd \
+            --listen-client-urls https://0.0.0.0:2379 --advertise-client-urls https://localhost:2379 \
+            --cert-file /tls/server.pem --key-file /tls/server.key \
+            --trusted-ca-file /tls/ca.pem --client-cert-auth
+          ctl() {
+            docker exec etcd-tls etcdctl --endpoints https://localhost:2379 --cacert /tls/ca.pem \
+              --cert /tls/client.pem --key /tls/client.key "$@"
+          }
+          for _ in $(seq 60); do
+            if ctl endpoint health >/dev/null 2>&1 && docker exec etcd etcdctl endpoint health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          ctl user add "root:${password}" >/dev/null
+          ctl auth enable
+          echo "DATAGREP_ETCD=127.0.0.1:2379" >> "${GITHUB_ENV}"
+          echo "DATAGREP_ETCD_TLS=localhost:2380 root ${password} ${tls}/ca.pem ${tls}/client.pem ${tls}/client.key" >> "${GITHUB_ENV}"
+
+      - name: Build the sidecars
+        run: |
+          packaging/build-sidecars.sh linux/amd64
+          echo "DATAGREP_SIDECAR_DIR=${PWD}/dist/.sidecars/linux-amd64" >> "${GITHUB_ENV}"
+
+      - name: Go engine against etcd
+        run: go -C sidecar test -race -count=1 ./engines/etcd/
+
+      - name: Rust sidecar crate against etcd
+        run: cargo test -p datagrep-drv-sidecar --test etcd -- --nocapture
+
+  bigquery-sidecar:
+    name: BigQuery sidecar (emulator)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Go (version from sidecar/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecar/go.mod
+          cache-dependency-path: sidecar/go.sum
+
+      # The emulator speaks plain HTTP without credentials; the engine reaches it only through a loopback BIGQUERY_EMULATOR_HOST.
+      - name: Start the BigQuery emulator
+        run: |
+          docker run -d --name bigquery -p 9050:9050 ghcr.io/goccy/bigquery-emulator:0.8.1 \
+            --project=datagrep --dataset=sales
+          for _ in $(seq 60); do
+            if curl -sf http://127.0.0.1:9050/bigquery/v2/projects/datagrep/datasets >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          echo "DATAGREP_BIGQUERY=127.0.0.1:9050 datagrep" >> "${GITHUB_ENV}"
+
+      - name: Build the download-only sidecars
+        run: |
+          packaging/build-sidecars.sh --downloads linux/amd64
+          echo "DATAGREP_SIDECAR_DIR=${PWD}/dist/.sidecars/download/linux-amd64" >> "${GITHUB_ENV}"
+
+      - name: Go engine against the emulator
+        run: go -C sidecar test -race -count=1 ./engines/bigquery/
+
+      - name: Rust sidecar crate against the emulator
+        run: cargo test -p datagrep-drv-sidecar --test bigquery -- --nocapture
 
   macos-app:
     name: swift build (macos-14)

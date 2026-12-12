@@ -15,6 +15,7 @@ use datagrep_api::error::DbError;
 
 use crate::breaker::Breaker;
 use crate::frame::{read_frame, write_frame, MAX_FRAME};
+use crate::tunnel::Dial;
 use crate::wire::{HelloReply, Incoming, Outgoing, PROTOCOL_MAX, PROTOCOL_MIN};
 
 pub(crate) const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -71,7 +72,7 @@ pub(crate) struct Process {
     linger: Duration,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Spawn {
     pub engine: &'static str,
     pub program: PathBuf,
@@ -81,6 +82,8 @@ pub(crate) struct Spawn {
     pub linger: Duration,
     // Where an abnormal exit is counted, under this profile's fingerprint.
     pub crashes: Option<(Arc<Breaker>, u64)>,
+    // Serves the child's tunnel dials over an inherited control socket.
+    pub tunnel: Option<Dial>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,9 +143,31 @@ impl Process {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(unix)]
-        // SAFETY: the closure only makes async-signal-safe syscalls on plain stack values.
-        unsafe {
-            cmd.pre_exec(harden_child);
+        let control = spec
+            .tunnel
+            .as_ref()
+            .map(|_| crate::tunnel::socket_pair())
+            .transpose()
+            .map_err(|e| {
+                DbError::Connect(format!("could not set up the SSH tunnel channel: {e}"))
+            })?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let inherit = control.as_ref().map(|(_, theirs)| theirs.as_raw_fd());
+            if let Some(fd) = inherit {
+                cmd.env(crate::tunnel::TUNNEL_FD_ENV, fd.to_string());
+            }
+            // SAFETY: the closure only makes async-signal-safe syscalls on plain stack values.
+            unsafe {
+                cmd.pre_exec(move || harden_child(inherit));
+            }
+        }
+        #[cfg(not(unix))]
+        if spec.tunnel.is_some() {
+            return Err(DbError::Connect(
+                "SSH tunnels for sidecar engines need Linux or macOS".into(),
+            ));
         }
         let mut child = cmd.spawn().map_err(|e| {
             DbError::Connect(format!(
@@ -151,6 +176,11 @@ impl Process {
                 spec.program.display()
             ))
         })?;
+        #[cfg(unix)]
+        if let (Some((ours, theirs)), Some(dial)) = (control, spec.tunnel.clone()) {
+            drop(theirs);
+            tokio::spawn(crate::tunnel::serve_dials(ours, dial, spec.engine));
+        }
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -351,7 +381,7 @@ fn child_env(extra: &[&str]) -> Vec<(OsString, OsString)> {
 }
 
 #[cfg(unix)]
-fn harden_child() -> std::io::Result<()> {
+fn harden_child(inherit: Option<std::os::fd::RawFd>) -> std::io::Result<()> {
     // No core file can hold the password this process is about to receive.
     let none = libc::rlimit {
         rlim_cur: 0,
@@ -365,6 +395,13 @@ fn harden_child() -> std::io::Result<()> {
     // SAFETY: prctl with PR_SET_PDEATHSIG takes a plain signal number.
     unsafe {
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+    }
+    // Only this descriptor crosses exec, and only into this child.
+    if let Some(fd) = inherit {
+        // SAFETY: fcntl on a descriptor this process owns, with an integer flag argument.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
     }
     Ok(())
 }

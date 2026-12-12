@@ -25,6 +25,14 @@ sdk-extensions:
 # `flatpak run --command=datagrep-cli io.github.chud_lori.datagrep`.
 command: datagrep
 
+# Unbundled engines ship as extensions mounted at /app/lib/datagrep/engines/<id>/, never as downloads.
+add-extensions:
+  io.github.chud_lori.datagrep.Engine:
+    directory: lib/datagrep/engines
+    subdirectories: true
+    no-autodownload: true
+    autodelete: true
+
 finish-args:
   - --socket=wayland
   # Taken only when no Wayland compositor answers.
@@ -65,6 +73,8 @@ modules:
       - find dist/.sidecars -name 'datagrep-sidecar-*' -exec install -Dm755 -t /app/lib/datagrep/sidecars {} +
       # ClickHouse is the bundled engine; an empty find above would otherwise pass silently.
       - test -x /app/lib/datagrep/sidecars/datagrep-sidecar-clickhouse
+      # The engine extensions' mount point has to exist in the app.
+      - install -d /app/lib/datagrep/engines
       # The CLI first, from the root workspace; the GTK4 UI is a second
       # workspace and links datagrep-ffi (the full driver graph) as a crate.
       - cargo --offline build --release -p datagrep-cli
