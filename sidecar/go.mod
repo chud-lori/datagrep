@@ -16,7 +16,7 @@ require (
 	github.com/sijms/go-ora/v2 v2.9.0
 	github.com/snowflakedb/gosnowflake/v2 v2.4.1
 	github.com/trinodb/trino-go-client v1.6.0
-	go.etcd.io/etcd/api/v3 v3.7.4
+	go.etcd.io/etcd/api/v3 v3.7.5
 	go.etcd.io/etcd/client/v3 v3.7.4
 	go.uber.org/zap v1.28.0
 	google.golang.org/api v0.317.0
