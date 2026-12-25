@@ -51,6 +51,8 @@ func (testConn) Execute(ctx context.Context, p wire.ExecuteParams, _ []any) (Cur
 	case "sleep":
 		<-ctx.Done()
 		return nil, wire.Shape{}, ctx.Err()
+	case "huge":
+		return hugeCursor{}, wire.Table([]wire.Field{{Name: "s", Logical: wire.Str}}), nil
 	case "resumable":
 		return &resumableCursor{testCursor{left: 3}}, wire.Table([]wire.Field{{Name: "n", Logical: wire.I64}}), nil
 	}
@@ -76,6 +78,14 @@ func (c *testCursor) Fetch(ctx context.Context, hint wire.FetchParams) ([][]any,
 }
 
 func (c *testCursor) Close() error { return nil }
+
+type hugeCursor struct{}
+
+func (hugeCursor) Fetch(context.Context, wire.FetchParams) ([][]any, bool, error) {
+	return [][]any{{strings.Repeat("x", frame.MaxFrame)}}, true, nil
+}
+
+func (hugeCursor) Close() error { return nil }
 
 type resumableCursor struct{ testCursor }
 
@@ -224,6 +234,20 @@ func TestAPanicIsAnErrorNotACrash(t *testing.T) {
 	}
 	if r := p.call("ping", map[string]any{"conn": 1}); r["err"] != nil {
 		t.Fatalf("sidecar died with the panic: %s", r["err"])
+	}
+}
+
+func TestAnOversizedReplyIsAnErrorNotACrash(t *testing.T) {
+	p := start(t)
+	p.open()
+	var ex wire.ExecuteReply
+	_ = json.Unmarshal(p.call("execute", map[string]any{"conn": 1, "text": "huge"})["ok"], &ex)
+	r := p.call("fetch", map[string]any{"conn": 1, "cursor": ex.Cursor, "max_rows": 1})
+	if !strings.Contains(string(r["err"]), `"resource"`) {
+		t.Fatalf("got %.200s", r["err"])
+	}
+	if r := p.call("ping", map[string]any{"conn": 1}); r["err"] != nil {
+		t.Fatalf("sidecar died with the oversized reply: %s", r["err"])
 	}
 }
 
