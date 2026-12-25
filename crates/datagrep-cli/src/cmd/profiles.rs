@@ -32,7 +32,7 @@ pub async fn add(ctx: &Context, name: &str, url: &str) -> Result<(), CliError> {
     }
     let (driver_id, driver) = crate::drivers::driver_for_url(url).ok_or_else(|| {
         CliError::usage(format!(
-            "could not tell which driver `{}` is for (expected postgres://... or sqlite://...)",
+            "could not tell which driver `{}` is for (see `datagrep doctor` for the engines this build opens)",
             datagrep_api::config::redact_url(url)
         ))
     })?;
@@ -266,8 +266,22 @@ mod tests {
     #[tokio::test]
     async fn add_rejects_an_unrecognized_url() {
         let ctx = crate::context::test_ctx();
-        let err = add(&ctx, "bad", "mongodb://h/db").await.unwrap_err();
+        let err = add(&ctx, "bad", "gopher://h/db").await.unwrap_err();
         assert_eq!(err.kind, crate::exit::ExitKind::UsageError);
+    }
+
+    #[tokio::test]
+    async fn add_accepts_mysql_mongodb_redis_and_elasticsearch_urls() {
+        let ctx = crate::context::test_ctx();
+        for (name, url, driver) in [
+            ("my", "mysql://u@localhost:3306/app", "mysql"),
+            ("mongo", "mongodb://localhost:27017/app", "mongodb"),
+            ("cache", "redis://localhost:6379", "redis"),
+            ("search", "http://localhost:9200", "elasticsearch"),
+        ] {
+            add(&ctx, name, url).await.unwrap();
+            assert_eq!(ctx.find_profile(name).await.unwrap().driver_id, driver);
+        }
     }
 
     #[tokio::test]
