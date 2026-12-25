@@ -69,18 +69,7 @@ pub async fn run(ctx: &Context, args: &QueryArgs) -> Result<(), CliError> {
             let stmt_language = crate::drivers::language_for_driver(&profile.driver_id)
                 .map(datagrep_lang::language_for)
                 .unwrap_or(language);
-            let class = stmt_language.classify(stmt_text);
-            if matches!(
-                class,
-                StatementClass::Write | StatementClass::Ddl | StatementClass::Admin
-            ) {
-                return Err(CliError::query(format!(
-                    "statement {} blocked by the read-only guard (client-side); \
-                     {class:?} statement: {}",
-                    statement_index + 1,
-                    preview(stmt_text)
-                )));
-            }
+            refuse_writes(stmt_language, stmt_text, statement_index)?;
         }
 
         super::safety::clear(ctx, profile_id, stmt_text, &args.safety)?;
@@ -154,6 +143,26 @@ pub async fn run(ctx: &Context, args: &QueryArgs) -> Result<(), CliError> {
     }
 
     let _ = any_cancelled;
+    Ok(())
+}
+
+pub(super) fn refuse_writes(
+    language: &dyn datagrep_lang::Language,
+    stmt_text: &str,
+    statement_index: usize,
+) -> Result<(), CliError> {
+    let class = language.classify(stmt_text);
+    if matches!(
+        class,
+        StatementClass::Write | StatementClass::Ddl | StatementClass::Admin
+    ) {
+        return Err(CliError::query(format!(
+            "statement {} blocked by the read-only guard (client-side); \
+             {class:?} statement: {}",
+            statement_index + 1,
+            preview(stmt_text)
+        )));
+    }
     Ok(())
 }
 
