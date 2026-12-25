@@ -225,11 +225,12 @@ tunnel definition, and every `secret_ref` string.
 > feature — it is how `op read …` and `aws rds generate-db-auth-token …` work
 > — but it means an imported profile carrying an `exec:` reference runs the
 > importer's chosen command, as you, with your environment, the first time
-> that profile is connected. Nothing at import time currently flags or
-> confirms this.
+> that profile is connected. `datagrep profiles import` therefore refuses a
+> bundle with any `exec:` or `env:` reference and names the profile, unless
+> you pass `--trust-secret-refs`.
 >
-> Before importing a bundle you did not write: read it, and grep it for
-> `exec:` and `env:`.
+> Before passing that flag for a bundle you did not write: read it, and grep
+> it for `exec:` and `env:`.
 
 Two further properties of import worth knowing:
 
@@ -242,11 +243,9 @@ Two further properties of import worth knowing:
   listener fails closed — but a user who clicks through the prompt has pinned
   the attacker's key.
 
-**Not in place yet:** an import-time confirmation for `exec:` **and `env:`**
-references, and a warning on `Replace`. Both are open work; until then the
-boxed rule above is the mitigation.
+**Not in place yet:** a warning on `Replace`.
 
-`env:` needs the same gate as `exec:` and for a quieter reason. An imported
+`env:` is gated with `exec:` for a quieter reason. An imported
 `secret_ref = "env:SOME_VAR"` pointed at a host the bundle also chose sends
 that variable's value to the attacker as the "credential" on first connect. No
 code runs, nothing looks wrong, and `validate_no_secrets` never sees it —
