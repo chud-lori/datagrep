@@ -1209,3 +1209,58 @@ async fn a_hostile_name_survives_a_structured_drop() {
         .await
         .expect("clean up");
 }
+
+#[tokio::test]
+#[ignore]
+async fn a_writable_connection_keeps_a_write_that_returns_rows() {
+    let conn = connect().await;
+    conn.execute(Request::native(
+        "DROP TABLE IF EXISTS datagrep_returning_test",
+    ))
+    .await
+    .ok();
+    conn.execute(Request::native(
+        "CREATE TABLE datagrep_returning_test (id int)",
+    ))
+    .await
+    .expect("create");
+
+    let mut cursor = conn
+        .execute(Request::native(
+            "INSERT INTO datagrep_returning_test VALUES (7) RETURNING id",
+        ))
+        .await
+        .expect("INSERT ... RETURNING on a writable connection");
+    let batch = cursor
+        .next_batch(FetchHint::default())
+        .await
+        .expect("batch")
+        .expect("the returned row");
+    let datagrep_api::driver::Payload::Rows(rows) = batch.payload else {
+        panic!("expected rows");
+    };
+    assert_eq!(rows[0][0], Value::I64(7));
+    while cursor
+        .next_batch(FetchHint::default())
+        .await
+        .expect("drain")
+        .is_some()
+    {}
+    cursor.close().await.expect("close");
+
+    let mut count = conn
+        .execute(Request::native(
+            "SELECT count(*) FROM datagrep_returning_test",
+        ))
+        .await
+        .expect("count");
+    let batch = count
+        .next_batch(FetchHint::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let datagrep_api::driver::Payload::Rows(rows) = batch.payload else {
+        panic!("expected rows");
+    };
+    assert_eq!(rows[0][0], Value::I64(1), "the INSERT was rolled back");
+}
