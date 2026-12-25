@@ -79,7 +79,8 @@ that looks final.
 
 Each [release](https://github.com/chud-lori/datagrep/releases) ships
 `datagrep-macos.dmg` — open it and drag `datagrep.app` onto the Applications
-shortcut.
+shortcut. The app is built for Apple silicon only. On an Intel Mac, install the
+CLI with the script below or build the app from source.
 
 > [!WARNING]
 > **First launch from the DMG shows a scary warning.** datagrep is not notarized

@@ -25,7 +25,7 @@ Options (pass after `bash -s --` when piping from curl):
   --version VER    install this release tag instead of latest (e.g. v0.1.0)
   --prefix DIR     install the CLI to DIR/bin
   --user           install the CLI to ~/.local/bin
-  --app            also install the macOS app (macOS only)
+  --app            also install the macOS app (Apple silicon Macs only)
   --engine ID      also install a database engine (e.g. oracle); repeatable.
                    The CLI downloads it and checks the SHA-256 it was built with.
   --uninstall      remove the datagrep CLI (and the app if --app)
@@ -95,6 +95,11 @@ esac
 
 if [ "$WANT_APP" -eq 1 ] && [ "$os" != macos ]; then
   die "--app is macOS-only (the app is a native macOS bundle)"
+fi
+# uname -m says x86_64 under Rosetta; hw.optional.arm64 is 1 on any Apple silicon Mac.
+if [ "$WANT_APP" -eq 1 ] && [ "$UNINSTALL" -eq 0 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
+  die "the macOS app is built for Apple silicon only and will not open on an Intel Mac.
+Run without --app to install just the CLI, or build the app from source: cd ui/macos && ./build-app.sh"
 fi
 
 # ---- choose CLI install directory (never silently sudo) ----

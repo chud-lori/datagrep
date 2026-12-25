@@ -228,6 +228,9 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/chud-lori/datagrep/main/install.sh | bash -s -- --app
           ```
 
+          The app is built for Apple silicon only. On an Intel Mac, use the CLI
+          or build the app from source.
+
           ## macOS Gatekeeper — read this before first launch
 
           datagrep is **not notarized** (there is no Apple Developer account
