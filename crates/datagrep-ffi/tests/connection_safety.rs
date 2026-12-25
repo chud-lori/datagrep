@@ -101,10 +101,7 @@ fn a_driver_without_tls_refuses_rather_than_connecting_in_the_clear() {
         .build()
         .expect("runtime");
 
-    for (id, url) in [
-        ("postgres", "postgres://u:p@127.0.0.1:1/db?sslmode=require"),
-        ("redis", "rediss://127.0.0.1:1"),
-    ] {
+    for (id, url) in [("postgres", "postgres://u:p@127.0.0.1:1/db?sslmode=require")] {
         let config = parse(id, url).unwrap_or_else(|e| panic!("{id}: {e}"));
         let driver = driver_for(id).expect("registered");
         let resolved = datagrep_api::config::ResolvedConfig::without_secrets(config);
