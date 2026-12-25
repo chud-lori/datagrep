@@ -123,7 +123,13 @@ func (s *server) reply(r wire.Reply) {
 	}
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
-	if err := frame.Write(s.out, body); err != nil {
+	err = frame.Write(s.out, body)
+	if errors.Is(err, frame.ErrOversized) {
+		// One huge row fails its own request instead of every connection on this process.
+		body, _ = json.Marshal(wire.Reply{ID: r.ID, Err: wire.Errorf(wire.KindResource, "the reply is %d bytes, over the %d-byte frame limit; select fewer or smaller columns", len(body), frame.MaxFrame)})
+		err = frame.Write(s.out, body)
+	}
+	if err != nil {
 		log.Printf("sidecar: writing reply %d: %v", r.ID, err)
 		os.Exit(2)
 	}
