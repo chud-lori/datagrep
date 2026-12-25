@@ -192,9 +192,15 @@ jobs:
           name: ${{ matrix.asset }}
           path: dist/*
 
+  linux-packages:
+    uses: ./.github/workflows/linux-package.yml
+
+  linux-flatpak:
+    uses: ./.github/workflows/linux-flatpak.yml
+
   release:
     name: publish release
-    needs: [build-macos, build-linux]
+    needs: [build-macos, build-linux, linux-packages, linux-flatpak]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -205,6 +211,11 @@ jobs:
       - name: Assemble and verify SHA256SUMS
         run: |
           cd dist
+          # The Linux app packages arrive without per-file sums; their own SHA256SUMS is replaced below.
+          shopt -s nullglob
+          for pkg in *.deb *.rpm *.AppImage *.flatpak; do
+            sha256sum "$pkg" > "$pkg.sha256"
+          done
           cat -- *.sha256 | sort -k2 > SHA256SUMS
           sha256sum -c SHA256SUMS
 
@@ -247,6 +258,17 @@ jobs:
 
           The CLI binaries are not affected when installed via `install.sh` or
           `curl` (the quarantine flag is added by browsers, not by curl).
+
+          ## Linux app (preview)
+
+          The Linux apps are a preview while their desktop testing (#47) is open.
+          All are x86_64. The CLI is a separate install (`install.sh` above).
+
+          - `datagrep-*-x86_64.AppImage`: the Qt app, runs on most distributions
+            (`chmod +x` it, then run it).
+          - `datagrep_*.deb` and `datagrep-*.rpm`: the Qt app as a system package.
+          - `datagrep-gtk4.flatpak`: the GTK4 app
+            (`flatpak install ./datagrep-gtk4.flatpak`).
 
           ## Verify downloads
 
