@@ -94,7 +94,7 @@ case "$arch" in
 esac
 
 if [ "$WANT_APP" -eq 1 ] && [ "$os" != macos ]; then
-  die "--app is macOS-only (the app is a native macOS bundle)"
+  die "--app installs the macOS app only. For Linux, download the AppImage, .deb, .rpm or .flatpak from https://github.com/$REPO/releases"
 fi
 
 # ---- choose CLI install directory (never silently sudo) ----

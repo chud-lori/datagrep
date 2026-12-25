@@ -3,8 +3,8 @@ name: Linux packages
 # Packages the Linux Qt UI into .deb, .rpm and AppImage artifacts.
 
 on:
-  push:
-    tags: ["v*"]
+  # release.yml calls this on each v* tag and attaches the packages to the release.
+  workflow_call:
   pull_request:
     paths:
       - "packaging/**"
