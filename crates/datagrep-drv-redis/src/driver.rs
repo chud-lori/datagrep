@@ -132,12 +132,6 @@ impl Driver for RedisDriver {
             .map(|s| s.expose().to_string())
             .or_else(|| str_field(cfg, "password").ok().flatten());
 
-        if tls {
-            return Err(DbError::Tls(
-                "TLS not yet implemented for the Redis driver; use tls=false for now".into(),
-            ));
-        }
-
         tracing::info!(%host, port, db, "connecting to redis");
 
         let redis_info = {
@@ -150,7 +144,18 @@ impl Driver for RedisDriver {
             }
             info.set_protocol(redis::ProtocolVersion::RESP3)
         };
-        let conn_info = redis::ConnectionAddr::Tcp(host.clone(), port)
+        // The client is built without the redis crate's insecure feature, so certificates and host names are always verified.
+        let addr = if tls {
+            redis::ConnectionAddr::TcpTls {
+                host: host.clone(),
+                port,
+                insecure: false,
+                tls_params: None,
+            }
+        } else {
+            redis::ConnectionAddr::Tcp(host.clone(), port)
+        };
+        let conn_info = addr
             .into_connection_info()
             .map_err(map_redis_error)?
             .set_redis_settings(redis_info);
