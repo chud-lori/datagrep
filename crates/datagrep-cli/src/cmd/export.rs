@@ -47,12 +47,15 @@ pub async fn run(ctx: &Context, args: &ExportArgs) -> Result<(), CliError> {
             continue;
         }
 
+        if default_profile.read_only {
+            super::query::refuse_writes(language, stmt_text, statement_index)?;
+        }
         super::safety::clear(ctx, default_id, stmt_text, &args.safety)?;
 
         let opts = ExecOpts {
             timeout,
             row_limit: args.limit,
-            read_only_assert: false,
+            read_only_assert: default_profile.read_only,
         };
         let req = Request::Native {
             text: Arc::from(stmt_text),
@@ -298,6 +301,41 @@ mod tests {
         assert!(contents.starts_with("a,b\r\n"));
         assert!(contents.contains("1,x"));
         assert!(contents.contains("2,y"));
+    }
+
+    #[tokio::test]
+    async fn export_on_a_read_only_profile_refuses_a_write() {
+        let ctx = crate::context::test_ctx();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("ro.db");
+        sqlite_profile(&ctx.store, "roexport", &db_path).await;
+        let mut profile = ctx.find_profile("roexport").await.unwrap();
+        profile.read_only = true;
+        ctx.store.update_profile(profile).await.unwrap();
+        let args = |command: &str, out: &str| ExportArgs {
+            safety: Default::default(),
+            profile: "roexport".to_string(),
+            file: None,
+            command: Some(command.to_string()),
+            format: OutputFormat::Csv,
+            out: dir.path().join(out),
+            limit: None,
+            timeout: None,
+        };
+
+        let err = run(&ctx, &args("CREATE TABLE t (id INTEGER)", "w.csv"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, crate::exit::ExitKind::QueryError);
+
+        run(
+            &ctx,
+            &args("SELECT count(*) AS n FROM sqlite_master", "r.csv"),
+        )
+        .await
+        .unwrap();
+        let tables = std::fs::read_to_string(dir.path().join("r.csv")).unwrap();
+        assert_eq!(tables, "n\r\n0\r\n", "the CREATE reached the database");
     }
 
     #[tokio::test]
