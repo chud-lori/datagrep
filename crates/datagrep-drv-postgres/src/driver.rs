@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use percent_encoding::percent_decode_str;
 use tokio_postgres::config::{Host, SslMode};
 
 use datagrep_api::{
@@ -18,6 +19,7 @@ use datagrep_api::{
 use crate::connection::PgConnection;
 use crate::error::TlsMode;
 use crate::pool::PgPool;
+use crate::tls::MakeRustls;
 
 pub const PG_CAPS: Caps = Caps::TRANSACTIONS
     .union(Caps::DDL)
@@ -124,12 +126,21 @@ impl Driver for PostgresDriver {
                     default: Some(ConfigValue::Str("disable".into())),
                     secret: false,
                 },
+                ConfigField {
+                    key: Arc::from("tls_ca"),
+                    label: Arc::from("CA certificate file"),
+                    kind: FieldKind::Path,
+                    required: false,
+                    default: None,
+                    secret: false,
+                },
             ],
         }
     }
 
     fn parse_url(&self, url: &str) -> Result<ConnectionConfig, ConfigError> {
-        let cfg = tokio_postgres::Config::from_str(url).map_err(|e| ConfigError::InvalidUrl {
+        let (url, verify_mode, ca) = take_tls_params(url);
+        let cfg = tokio_postgres::Config::from_str(&url).map_err(|e| ConfigError::InvalidUrl {
             reason: e.to_string(),
         })?;
 
@@ -150,15 +161,18 @@ impl Driver for PostgresDriver {
         if let Some(&port) = cfg.get_ports().first() {
             values.insert("port".to_string(), ConfigValue::Num(port as f64));
         }
-        let tls = match cfg.get_ssl_mode() {
+        let tls = verify_mode.unwrap_or(match cfg.get_ssl_mode() {
             SslMode::Disable | SslMode::Prefer => TlsMode::Disable,
             SslMode::Require => TlsMode::Require,
             _ => TlsMode::Require,
-        };
+        });
         values.insert(
             "tls".to_string(),
             ConfigValue::Str(tls.as_str().to_string()),
         );
+        if let Some(ca) = ca {
+            values.insert("tls_ca".to_string(), ConfigValue::Str(ca));
+        }
 
         Ok(ConnectionConfig {
             driver: Arc::from("postgres"),
@@ -194,11 +208,14 @@ impl Driver for PostgresDriver {
                 reason: format!("unknown tls mode {tls_str:?}"),
             })
         })?;
-        if !matches!(tls_mode, TlsMode::Disable) {
-            return Err(DbError::Tls(format!(
-                "TLS not yet implemented (mode {tls_str:?}); use tls=disable for now"
-            )));
-        }
+        let tls = match tls_mode {
+            TlsMode::Disable => None,
+            // Every TLS mode verifies the chain and the host name; there is no unverified mode.
+            TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => {
+                let ca = str_field(cfg, "tls_ca")?.filter(|p| !p.is_empty());
+                Some(MakeRustls::new(ca.as_deref().map(std::path::Path::new))?)
+            }
+        };
 
         let mut pg_cfg = tokio_postgres::Config::new();
         pg_cfg.host(host).port(port).user(user).dbname(database);
@@ -211,17 +228,16 @@ impl Driver for PostgresDriver {
         let timeout = ctx.connect_timeout.unwrap_or(Duration::from_secs(15));
         pg_cfg.connect_timeout(timeout);
 
-        let connect_fut = pg_cfg.connect(tokio_postgres::NoTls);
-        let (client, connection) = tokio::time::timeout(timeout, connect_fut)
-            .await
-            .map_err(|_| DbError::Timeout)?
-            .map_err(|e| DbError::Connect(e.to_string()))?;
-
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!(error = %e, "postgres connection task ended with an error");
-            }
+        pg_cfg.ssl_mode(if tls.is_some() {
+            SslMode::Require
+        } else {
+            SslMode::Disable
         });
+
+        let connect_fut = crate::tls::connect(&pg_cfg, tls.as_ref());
+        let client = tokio::time::timeout(timeout, connect_fut)
+            .await
+            .map_err(|_| DbError::Timeout)??;
 
         let server_info = ServerInfo {
             product: Arc::from("PostgreSQL"),
@@ -229,9 +245,32 @@ impl Driver for PostgresDriver {
             details: Vec::new(),
         };
 
-        let pool = PgPool::with_primary(pg_cfg, timeout, client);
+        let pool = PgPool::with_primary(pg_cfg, tls, timeout, client);
         Ok(Box::new(PgConnection::new(pool, server_info)))
     }
+}
+
+/// tokio-postgres parses neither the verify-* sslmodes nor sslrootcert, so they leave the URL first.
+fn take_tls_params(url: &str) -> (String, Option<TlsMode>, Option<String>) {
+    let Some((base, query)) = url.split_once('?') else {
+        return (url.to_string(), None, None);
+    };
+    let (mut mode, mut ca, mut rest) = (None, None, Vec::new());
+    for pair in query.split('&') {
+        match pair.split_once('=') {
+            Some(("sslmode", v @ ("verify-ca" | "verify-full"))) => mode = TlsMode::parse(v),
+            Some(("sslrootcert", v)) => {
+                ca = Some(percent_decode_str(v).decode_utf8_lossy().into_owned())
+            }
+            _ => rest.push(pair),
+        }
+    }
+    let url = if rest.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", rest.join("&"))
+    };
+    (url, mode, ca)
 }
 
 fn str_field(cfg: &ResolvedConfig, key: &str) -> Result<Option<String>, DbError> {
@@ -294,6 +333,61 @@ mod tests {
             Some(&ConfigValue::Str("hunter2".into()))
         );
         assert_eq!(cfg.values.get("port"), Some(&ConfigValue::Num(5432.0)));
+    }
+
+    #[tokio::test]
+    async fn tls_modes_build_a_verified_connector_before_dialling() {
+        let driver = PostgresDriver::new();
+        for mode in ["require", "verify-ca", "verify-full"] {
+            let mut cfg = driver.parse_url("postgres://u@127.0.0.1:1/db").unwrap();
+            cfg.values
+                .insert("tls".into(), ConfigValue::Str(mode.into()));
+            cfg.values.insert(
+                "tls_ca".into(),
+                ConfigValue::Str("/nonexistent/ca.pem".into()),
+            );
+            let err = driver
+                .connect(&ResolvedConfig::without_secrets(cfg), ConnectCtx::default())
+                .await
+                .err()
+                .expect("a missing CA file must fail the connect");
+            assert!(
+                matches!(&err, DbError::Tls(m) if m.contains("/nonexistent/ca.pem")),
+                "{mode}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_url_maps_sslmode_require_to_tls_require() {
+        let driver = PostgresDriver::new();
+        let cfg = driver
+            .parse_url("postgres://u@db.example.com/db?sslmode=require")
+            .unwrap();
+        assert_eq!(
+            cfg.values.get("tls"),
+            Some(&ConfigValue::Str("require".into()))
+        );
+    }
+
+    #[test]
+    fn parse_url_takes_verify_modes_and_sslrootcert() {
+        let driver = PostgresDriver::new();
+        let cfg = driver
+            .parse_url("postgresql://u@db.example.com/db?sslmode=verify-full&sslrootcert=/etc/my%20ca.pem&application_name=x")
+            .unwrap();
+        assert_eq!(
+            cfg.values.get("tls"),
+            Some(&ConfigValue::Str("verify-full".into()))
+        );
+        assert_eq!(
+            cfg.values.get("tls_ca"),
+            Some(&ConfigValue::Str("/etc/my ca.pem".into()))
+        );
+        assert_eq!(
+            cfg.values.get("database"),
+            Some(&ConfigValue::Str("db".into()))
+        );
     }
 
     #[test]

@@ -545,11 +545,11 @@ SELECT * FROM events;</code></pre>
     </div>
     <h3>The gaps, stated plainly</h3>
     <ul class="notyet-list">
-      <li><strong>PostgreSQL and MySQL connections are not encrypted.</strong> The Postgres driver
-      implements no TLS, and the MySQL driver compiles it out. Both fail loudly — an
-      <code>sslmode=require</code> URL is rejected, never silently downgraded to plaintext — but the
-      consequence stands: across an untrusted network, use the built-in SSH tunnel. That is the
-      supported answer until the drivers grow TLS.</li>
+      <li><strong>MySQL connections are not encrypted.</strong> The MySQL driver compiles TLS out
+      and fails loudly rather than downgrading to plaintext, but the consequence stands: across an
+      untrusted network, use the built-in SSH tunnel. That is the supported answer until the driver
+      grows TLS. PostgreSQL verifies the server certificate and host name for
+      <code>sslmode=require</code> and stricter.</li>
       <li><strong>A profile bundle is executable.</strong> A profile’s secret can be an
       <code>exec:</code> command, and import does not gate that yet. Treat a bundle you did not write
       exactly as you would treat a shell script from the same source: read it before importing it.</li>
