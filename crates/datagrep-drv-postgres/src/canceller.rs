@@ -30,7 +30,7 @@ impl Canceller for PgCanceller {
                 let mut sent = 0usize;
                 let mut last_err = None;
                 for token in &tokens {
-                    match token.cancel_query(tokio_postgres::NoTls).await {
+                    match crate::tls::cancel(token, self.pool.tls()).await {
                         Ok(()) => sent += 1,
                         Err(e) => last_err = Some(map_pg_error(e)),
                     }

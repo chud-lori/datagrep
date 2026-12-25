@@ -77,7 +77,7 @@ those values across the C ABI into the Swift UI.
   (`crates/datagrep-ffi/src/ffi_util.rs`). A Rust panic unwinding across the C
   ABI is undefined behaviour, so this is load-bearing, not defensive style.
 - One TLS stack, where there is one at all. The drivers that speak TLS —
-  Elasticsearch and MongoDB — use rustls + ring, and `deny.toml` bans
+  PostgreSQL, Elasticsearch and MongoDB — use rustls + ring, and `deny.toml` bans
   `native-tls`/`openssl`/`openssl-sys` so a transitive default feature cannot
   quietly add a second stack with different defaults.
 - The ClickHouse engine runs out of process, in a Go sidecar, and its TLS is
@@ -150,15 +150,19 @@ those values across the C ABI into the Swift UI.
   app never passes that variable.
 
 **Be clear about TLS, because this is the gap most likely to matter to you:**
-PostgreSQL and MySQL connections are **not encrypted**. The PostgreSQL driver
-implements no TLS at all and refuses any `sslmode` other than `disable`
-(`crates/datagrep-drv-postgres/src/driver.rs`); the MySQL driver compiles TLS
-out entirely (`mysql_async` `minimal` features). Both fail loudly rather than
-downgrading silently — an `sslmode=require` URL is rejected, not quietly
-honoured in plaintext — but the practical consequence stands: **do not connect
-datagrep to a PostgreSQL or MySQL server across an untrusted network without an
-SSH tunnel.** Tunnels are supported (`crates/datagrep-tunnel`) and are the
-supported answer until the drivers grow TLS.
+MySQL connections are **not encrypted**. The MySQL driver compiles TLS out
+entirely (`mysql_async` `minimal` features), so **do not connect datagrep to a
+MySQL server across an untrusted network without an SSH tunnel.** Tunnels are
+supported (`crates/datagrep-tunnel`) and are the supported answer until the
+driver grows TLS.
+
+PostgreSQL speaks TLS (`crates/datagrep-drv-postgres/src/tls.rs`). With
+`sslmode` set to `require`, `verify-ca` or `verify-full`, the certificate chain
+and the host name are always verified: against the bundled Mozilla roots, or
+only against the file `sslrootcert` (the `tls_ca` field) names. There is no
+mode that accepts an unverified certificate, so `require` is stricter here than
+in libpq. The server must accept TLS: datagrep never falls back to plaintext
+once TLS is asked for. SCRAM channel binding is not implemented.
 
 **What is not in place yet** (tracked in
 [issue #5](https://github.com/chud-lori/datagrep/issues/5)):

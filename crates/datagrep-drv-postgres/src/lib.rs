@@ -7,6 +7,7 @@ pub mod driver;
 pub mod error;
 pub mod pool;
 pub mod sql;
+pub mod tls;
 pub mod transaction;
 pub mod value;
 

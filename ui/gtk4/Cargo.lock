@@ -922,11 +922,15 @@ dependencies = [
  "datagrep-api",
  "datagrep-lang",
  "futures-util",
+ "percent-encoding",
+ "rustls",
  "thiserror",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
+ "webpki-roots",
 ]
 
 [[package]]

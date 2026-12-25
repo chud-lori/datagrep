@@ -232,9 +232,10 @@ FFI entry point contains panics behind `catch_unwind`.
 
 > [!IMPORTANT]
 > Two limits worth knowing before you connect anything real:
-> - **PostgreSQL and MySQL connections are not TLS-encrypted yet.** Both refuse
->   rather than downgrade silently, and the built-in SSH tunnel is the answer
->   across untrusted networks.
+> - **MySQL connections are not TLS-encrypted yet.** The driver refuses rather
+>   than downgrade silently, and the built-in SSH tunnel is the answer across
+>   untrusted networks. PostgreSQL verifies the server certificate and host name
+>   for `sslmode=require` and stricter; add `sslrootcert=<file>` for a private CA.
 > - **An imported profile bundle can carry `exec:` secret references**, which run
 >   on first connect. Read a bundle before importing it.
 
