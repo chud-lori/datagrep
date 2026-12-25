@@ -54,6 +54,24 @@ fn upgrade_confirm_writes(doc: &mut toml::Value) {
     }
 }
 
+// `exec:` runs a command and `env:` hands over a variable on first connect, so a bundle may carry them only with consent.
+fn refuse_secret_commands(bundle: &ExportBundle) -> Result<(), ProfilesError> {
+    for p in &bundle.profile {
+        let scheme = p
+            .secret_ref
+            .as_deref()
+            .and_then(|r| r.trim().split_once(':'))
+            .map(|(scheme, _)| scheme);
+        if let Some(scheme @ ("exec" | "env")) = scheme {
+            return Err(ProfilesError::UntrustedSecretRef {
+                profile: p.name.clone(),
+                scheme: scheme.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportStrategy {
     Merge,
@@ -74,7 +92,11 @@ pub(crate) fn apply_import(
     conn: &mut Connection,
     bundle: ExportBundle,
     strategy: ImportStrategy,
+    trust_secret_refs: bool,
 ) -> Result<ImportSummary, ProfilesError> {
+    if !trust_secret_refs {
+        refuse_secret_commands(&bundle)?;
+    }
     let tx = conn.transaction()?;
     tx.pragma_update(None, "defer_foreign_keys", "ON")?;
 

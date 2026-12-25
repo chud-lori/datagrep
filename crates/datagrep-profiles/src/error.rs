@@ -25,6 +25,13 @@ pub enum ProfilesError {
     SecretShapedKey { key: String, pattern: &'static str },
 
     #[error(
+        "profile `{profile}` takes its secret from `{scheme}:`, which runs a command or reads an \
+         environment variable on connect; read the bundle, then import it with \
+         --trust-secret-refs if you trust its author"
+    )]
+    UntrustedSecretRef { profile: String, scheme: String },
+
+    #[error(
         "database schema version {found} is newer than this build supports (max {supported}): \
          upgrade datagrep-profiles"
     )]
