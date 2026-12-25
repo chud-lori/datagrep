@@ -1003,6 +1003,32 @@ mod tests {
     }
 
     #[test]
+    fn an_api_key_reaches_the_api_key_field_on_connect() {
+        let core = test_core();
+        let name = CString::new("es-key").unwrap();
+        let url = CString::new("https://es.example.test:9243?api_key=abc%3Adef").unwrap();
+        let mut err: *mut c_char = std::ptr::null_mut();
+        unsafe {
+            expect_ok(
+                datagrep_profiles_add(core, name.as_ptr(), url.as_ptr(), &mut err),
+                err,
+                "add",
+            );
+            let profile = saved(core, "es-key");
+            let rt = crate::runtime::runtime().expect("runtime");
+            let config = rt
+                .block_on((*core).0.plaintext_config(&profile))
+                .expect("plaintext config");
+            assert_eq!(
+                config.values.get("api_key"),
+                Some(&ConfigValue::Str("abc:def".to_string()))
+            );
+            assert_eq!(config.values.get("password"), None);
+            datagrep_core_free(core);
+        }
+    }
+
+    #[test]
     fn a_read_only_profile_refuses_a_write_and_reports_enforcement() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("ro.db");

@@ -75,7 +75,12 @@ impl Context {
             let secret = self.secrets.resolve(&reference).await?;
             if let Some(driver) = crate::drivers::driver_for(&profile.driver_id) {
                 let schema = driver.config_schema();
-                if let Some(field) = schema.fields.iter().find(|f| f.secret) {
+                let secret_fields: Vec<_> = schema.fields.iter().filter(|f| f.secret).collect();
+                let field = secret_fields
+                    .iter()
+                    .find(|f| reference.field() == Some(&*f.key))
+                    .or(secret_fields.first());
+                if let Some(field) = field {
                     config.values.insert(
                         field.key.to_string(),
                         ConfigValue::Str(secret.expose().to_string()),
