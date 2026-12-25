@@ -122,6 +122,14 @@ pub(crate) fn migrate(
         backup_before_migrate(conn, path)?;
     }
 
+    // A table rebuild drops `profile`, and with foreign keys on that cascades into history and saved queries.
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let applied = apply_migrations(conn, current);
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    applied
+}
+
+fn apply_migrations(conn: &mut Connection, current: i64) -> Result<(), ProfilesError> {
     for (idx, migration) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let version = (idx + 1) as i64;
         let tx = conn.transaction()?;
@@ -130,7 +138,6 @@ pub(crate) fn migrate(
         tx.commit()?;
         tracing::info!(version, "datagrep-profiles: applied migration");
     }
-
     Ok(())
 }
 
