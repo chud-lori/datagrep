@@ -16,7 +16,11 @@ datagrep-core = { path = "../datagrep-core" }
 datagrep-lang = { path = "../datagrep-lang" }
 datagrep-profiles = { path = "../datagrep-profiles" }
 datagrep-secrets = { path = "../datagrep-secrets" }
+datagrep-drv-elasticsearch = { path = "../datagrep-drv-elasticsearch" }
+datagrep-drv-mongo = { path = "../datagrep-drv-mongo" }
+datagrep-drv-mysql = { path = "../datagrep-drv-mysql" }
 datagrep-drv-postgres = { path = "../datagrep-drv-postgres" }
+datagrep-drv-redis = { path = "../datagrep-drv-redis" }
 datagrep-drv-sqlite = { path = "../datagrep-drv-sqlite" }
 datagrep-drv-sidecar = { path = "../datagrep-drv-sidecar" }
 

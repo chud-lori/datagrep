@@ -63,15 +63,10 @@ that looks final.
 |---|:---:|:---:|---|
 | PostgreSQL | ✅ | ✅ | |
 | SQLite | ✅ | ✅ | |
-| MySQL / MariaDB | ✅ | — | |
-| MongoDB | ✅ | — | schema inferred from a sample, and labelled as such |
-| Redis | ✅ | — | scan-only enumeration; never `KEYS *` |
-| Elasticsearch | ✅ | — | read-only, no writes yet |
-
-> [!NOTE]
-> The CLI currently registers PostgreSQL and SQLite only. The other four are
-> reachable from the app. Wiring them into the CLI is one line per driver and is
-> tracked as open work.
+| MySQL / MariaDB | ✅ | ✅ | |
+| MongoDB | ✅ | ✅ | schema inferred from a sample, and labelled as such |
+| Redis | ✅ | ✅ | scan-only enumeration; never `KEYS *` |
+| Elasticsearch | ✅ | ✅ | read-only, no writes yet |
 
 ## Install
 
