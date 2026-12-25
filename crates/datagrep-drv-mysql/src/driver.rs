@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts};
+use mysql_async::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
+use percent_encoding::percent_decode_str;
 
 use datagrep_api::{
     caps::{Capabilities, Caps, LanguageId, ParamStyle, SqlDialect},
@@ -152,6 +153,29 @@ impl Driver for MySqlDriver {
                     default: None,
                     secret: false,
                 },
+                ConfigField {
+                    key: Arc::from("tls"),
+                    label: Arc::from("TLS mode"),
+                    kind: FieldKind::Select {
+                        options: vec![
+                            Arc::from("disable"),
+                            Arc::from("require"),
+                            Arc::from("verify-ca"),
+                            Arc::from("verify-full"),
+                        ],
+                    },
+                    required: false,
+                    default: Some(ConfigValue::Str("disable".into())),
+                    secret: false,
+                },
+                ConfigField {
+                    key: Arc::from("tls_ca"),
+                    label: Arc::from("CA certificate file"),
+                    kind: FieldKind::Path,
+                    required: false,
+                    default: None,
+                    secret: false,
+                },
             ],
         }
     }
@@ -161,9 +185,16 @@ impl Driver for MySqlDriver {
             .strip_prefix("mariadb://")
             .map(|rest| format!("mysql://{rest}"))
             .unwrap_or_else(|| url.to_string());
+        let (normalized, tls, ca) = take_tls_params(&normalized)?;
         let opts = Opts::from_url(&normalized).map_err(|e| ConfigError::InvalidUrl {
             reason: e.to_string(),
         })?;
+        // mysql_async's own `require_ssl=true` asks for TLS too; its opt-outs of verification are not honoured.
+        let tls = tls.unwrap_or(if opts.ssl_opts().is_some() {
+            "require"
+        } else {
+            "disable"
+        });
 
         let mut values = BTreeMap::new();
         values.insert(
@@ -182,6 +213,10 @@ impl Driver for MySqlDriver {
         }
         if let Some(db) = opts.db_name() {
             values.insert("database".to_string(), ConfigValue::Str(db.to_string()));
+        }
+        values.insert("tls".to_string(), ConfigValue::Str(tls.to_string()));
+        if let Some(ca) = ca {
+            values.insert("tls_ca".to_string(), ConfigValue::Str(ca));
         }
 
         Ok(ConnectionConfig {
@@ -208,7 +243,10 @@ impl Driver for MySqlDriver {
             .map(|s| s.expose().to_string())
             .or_else(|| str_field(cfg, "password").ok().flatten());
 
+        let tls = str_field(cfg, "tls")?;
+        let ca = str_field(cfg, "tls_ca")?.filter(|p| !p.is_empty());
         let builder = OptsBuilder::default()
+            .ssl_opts(ssl_opts(tls.as_deref().unwrap_or("disable"), ca)?)
             .ip_or_hostname(host)
             .tcp_port(port)
             .user(Some(user))
@@ -276,6 +314,62 @@ impl Driver for MySqlDriver {
             kill_pool,
         )))
     }
+}
+
+/// Every TLS mode verifies the chain and the host name, against the bundled roots or only `ca`.
+fn ssl_opts(tls: &str, ca: Option<String>) -> Result<Option<SslOpts>, DbError> {
+    match tls {
+        "disable" => Ok(None),
+        "require" | "verify-ca" | "verify-full" => Ok(Some(match ca {
+            Some(ca) => SslOpts::default()
+                .with_root_certs(vec![std::path::PathBuf::from(ca).into()])
+                .with_disable_built_in_roots(true),
+            None => SslOpts::default(),
+        })),
+        other => Err(DbError::Config(ConfigError::InvalidValue {
+            key: "tls".into(),
+            reason: format!("unknown tls mode {other:?}"),
+        })),
+    }
+}
+
+/// Takes the `ssl-mode` and `ssl-ca` options the mysql client tools use, which mysql_async rejects.
+fn take_tls_params(
+    url: &str,
+) -> Result<(String, Option<&'static str>, Option<String>), ConfigError> {
+    let Some((base, query)) = url.split_once('?') else {
+        return Ok((url.to_string(), None, None));
+    };
+    let (mut mode, mut ca, mut rest) = (None, None, Vec::new());
+    for pair in query.split('&') {
+        match pair.split_once('=') {
+            Some(("ssl-mode" | "ssl_mode" | "sslmode", v)) => {
+                mode = Some(match v.to_ascii_uppercase().as_str() {
+                    "DISABLED" | "DISABLE" => "disable",
+                    "REQUIRED" | "REQUIRE" => "require",
+                    "VERIFY_CA" | "VERIFY-CA" => "verify-ca",
+                    "VERIFY_IDENTITY" | "VERIFY-FULL" => "verify-full",
+                    _ => {
+                        return Err(ConfigError::InvalidUrl {
+                            reason: format!(
+                                "unsupported ssl-mode {v:?} (use DISABLED, REQUIRED, VERIFY_CA or VERIFY_IDENTITY)"
+                            ),
+                        })
+                    }
+                })
+            }
+            Some(("ssl-ca" | "ssl_ca" | "sslrootcert", v)) => {
+                ca = Some(percent_decode_str(v).decode_utf8_lossy().into_owned())
+            }
+            _ => rest.push(pair),
+        }
+    }
+    let url = if rest.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", rest.join("&"))
+    };
+    Ok((url, mode, ca))
 }
 
 fn str_field(cfg: &ResolvedConfig, key: &str) -> Result<Option<String>, DbError> {
@@ -351,6 +445,49 @@ mod tests {
             cfg.values.get("host"),
             Some(&ConfigValue::Str("maria.example.com".into()))
         );
+    }
+
+    #[test]
+    fn parse_url_maps_tls_options() {
+        let driver = MySqlDriver::new();
+        let tls = |url: &str| driver.parse_url(url).unwrap().values.get("tls").cloned();
+        let s = |v: &str| Some(ConfigValue::Str(v.into()));
+        assert_eq!(tls("mysql://u@h/db"), s("disable"));
+        assert_eq!(tls("mysql://u@h/db?ssl-mode=REQUIRED"), s("require"));
+        assert_eq!(
+            tls("mysql://u@h/db?ssl-mode=VERIFY_IDENTITY"),
+            s("verify-full")
+        );
+        assert_eq!(tls("mysql://u@h/db?require_ssl=true"), s("require"));
+        assert_eq!(
+            tls("mysql://u@h/db?require_ssl=true&verify_ca=false"),
+            s("require")
+        );
+        assert!(driver
+            .parse_url("mysql://u@h/db?ssl-mode=PREFERRED")
+            .is_err());
+
+        let cfg = driver
+            .parse_url("mysql://u@h/db?ssl-mode=VERIFY_CA&ssl-ca=/etc/my%20ca.pem")
+            .unwrap();
+        assert_eq!(cfg.values.get("tls_ca").cloned(), s("/etc/my ca.pem"));
+        assert_eq!(cfg.values.get("database").cloned(), s("db"));
+    }
+
+    #[test]
+    fn tls_modes_always_verify() {
+        assert!(ssl_opts("disable", None).unwrap().is_none());
+        for mode in ["require", "verify-ca", "verify-full"] {
+            let opts = ssl_opts(mode, None).unwrap().unwrap();
+            assert!(!opts.accept_invalid_certs() && !opts.skip_domain_validation());
+            assert!(!opts.disable_built_in_roots());
+        }
+        let opts = ssl_opts("require", Some("/etc/ca.pem".into()))
+            .unwrap()
+            .unwrap();
+        assert!(opts.disable_built_in_roots());
+        assert_eq!(opts.root_certs().len(), 1);
+        assert!(ssl_opts("bogus", None).is_err());
     }
 
     #[test]

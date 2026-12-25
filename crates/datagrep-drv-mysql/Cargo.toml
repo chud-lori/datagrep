@@ -16,9 +16,14 @@ datagrep-lang = { path = "../datagrep-lang" }
 # flate2 backends beyond the default, nor bigdecimal/chrono/time decoding —
 # values are decoded manually from `mysql_async::Value` + column metadata
 # into datagrep_api::Value (DECIMAL stays a string; f64 would round it).
+# TLS is rustls + ring, the one stack deny.toml allows.
 mysql_async = { version = "0.37", default-features = false, features = [
     "minimal",
+    "rustls-tls",
+    "ring",
+    "tls12",
 ] }
+percent-encoding = "2"
 
 tokio = { version = "1", features = ["rt", "sync", "net", "time", "macros"] }
 futures-util = "0.3"
