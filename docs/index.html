@@ -48,7 +48,7 @@
     <img class="hero-icon" src="appicon.svg" alt="" width="96" height="96">
     <h1>Every database in <em>one native app</em>. Free and open source.</h1>
     <p class="lede">
-      <strong>Postgres, MySQL, SQLite, Redis and MongoDB</strong> — SQL and documents as equals,
+      <strong>Postgres, MySQL, SQLite, Redis, MongoDB, Elasticsearch</strong> and eight optional engines — SQL and documents as equals,
       not one bolted onto the other. A native macOS app and a CLI, both over one Rust engine.
       No Electron, no JVM.
     </p>
@@ -140,6 +140,14 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
         <p>Mark a connection read-only and the badge says exactly how real that promise is: <em>enforced by the server</em> only when the engine itself refuses writes, <em>blocked by datagrep only</em> when the guard is our client-side classifier. It never claims more protection than exists.</p>
       </div>
       <div class="card">
+        <h3>Edit in the grid, safely</h3>
+        <p>Cell edits are staged and counted above the grid, and nothing reaches the server until you commit. The editor autocompletes tables and columns from the catalog, <strong>Filter Rows</strong> narrows a result without rewriting the query, and <strong>Export Result…</strong> writes it to a file.</p>
+      </div>
+      <div class="card">
+        <h3>A safety level per connection</h3>
+        <p>From <em>Silent</em> to <em>Authenticate on every query</em>. A warning shows the exact statements before anything is sent; authentication needs Touch ID or the connection name typed out. The CLI honours the same levels through <code>profiles safety</code>, <code>--acknowledge</code> and <code>--confirm</code>.</p>
+      </div>
+      <div class="card">
         <h3>Query history, in both frontends</h3>
         <p><kbd>&#8984;Y</kbd> opens every query you’ve run, searchable, in the app — the same history the CLI’s <code>history</code> command reads.</p>
       </div>
@@ -221,10 +229,10 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
             <th scope="row">datagrep</th>
             <td>Free, open source. No tiers, no account.</td>
             <td>Native macOS + Rust engine</td>
-            <td>Both, as equals — Postgres, MySQL/MariaDB, SQLite, Redis, MongoDB, Elasticsearch</td>
+            <td>Both, as equals — Postgres, MySQL/MariaDB, SQLite, Redis, MongoDB, Elasticsearch, plus eight optional engines</td>
             <td class="yes">Streams end-to-end; 174&nbsp;MB peak through a 1M-row result (measured)</td>
             <td class="yes">Three visually distinct states</td>
-            <td class="no">Neither yet — see <a href="#not-yet">Not yet</a></td>
+            <td class="yes">Both: staged cell edits and catalog-aware autocomplete</td>
           </tr>
           <tr>
             <th scope="row">DataGrip</th>
@@ -284,8 +292,8 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
       </table>
     </div>
     <p class="compare-note">
-      To be plain about where datagrep is behind: <strong>every tool in this table has inline cell editing today, and most have autocomplete — datagrep has neither yet.</strong>
-      If you edit rows in a grid all day, those tools currently serve you better. What datagrep already does better is the part
+      To be plain about where datagrep is behind: <strong>it has no foreign-key click-through or ER diagrams yet, and its PostgreSQL and MySQL connections have no TLS.</strong>
+      If those are part of your day, the other tools currently serve you better. What datagrep already does better is the part
       they routinely get wrong at scale: streaming large results with flat memory, staying responsive against huge schemas,
       and telling you the truth about blank cells.
     </p>
@@ -308,13 +316,27 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
         <tr><td>Redis</td><td><span class="status status-ok">working</span></td></tr>
         <tr><td>MongoDB</td><td><span class="status status-ok">working</span></td></tr>
         <tr><td>MySQL / MariaDB</td><td><span class="status status-ok">working</span></td></tr>
-        <tr><td>Elasticsearch</td><td><span class="status status-ok">working</span> <small>read-only — no writes yet</small></td></tr>
+        <tr><td>Elasticsearch</td><td><span class="status status-ok">working</span></td></tr>
+        <tr><td>Oracle</td><td><span class="status status-ok">working</span> <small>optional engine</small></td></tr>
+        <tr><td>ClickHouse</td><td><span class="status status-ok">working</span> <small>optional engine</small></td></tr>
+        <tr><td>Trino</td><td><span class="status status-ok">working</span> <small>optional engine</small></td></tr>
+        <tr><td>Cassandra</td><td><span class="status status-ok">working</span> <small>optional engine</small></td></tr>
+        <tr><td>Neo4j</td><td><span class="status status-ok">working</span> <small>optional engine</small></td></tr>
+        <tr><td>etcd</td><td><span class="status status-ok">working</span> <small>optional engine</small></td></tr>
+        <tr><td>Snowflake</td><td><span class="status status-ok">working</span> <small>optional engine, downloaded on demand</small></td></tr>
+        <tr><td>BigQuery</td><td><span class="status status-ok">working</span> <small>optional engine, downloaded on demand</small></td></tr>
       </tbody>
     </table>
     <p class="foot">
-      The app is macOS today, and it reaches all six engines; a native Linux app (Qt6/C++) over the same Rust
-      engine is in progress. The CLI currently registers PostgreSQL and
-      SQLite only — Redis, MongoDB, MySQL&#8202;/&#8202;MariaDB and Elasticsearch surface through the app.
+      The app is macOS today, and it reaches all fourteen engines; a native Linux app (Qt6/C++) over the same Rust
+      engine is in progress. The CLI registers PostgreSQL, SQLite and every optional engine — Redis, MongoDB,
+      MySQL&#8202;/&#8202;MariaDB and Elasticsearch surface through the app.
+    </p>
+    <p class="foot">
+      Optional engines run as separate helper programs. The app carries six of them in its bundle; for Snowflake and
+      BigQuery the connection dialog offers <strong>Install Engine</strong>, which downloads the engine and checks it
+      against the SHA-256 built into datagrep. In the CLI, <code>datagrep engines install &lt;id&gt;</code> does the
+      same for any of the eight, and <code>datagrep engines list</code> shows what is installed.
     </p>
   </div>
 </section>
@@ -429,12 +451,13 @@ id  | name  | note
     </div>
     <p><code>NULL</code> (row 1) renders differently from an empty string (row 2) — the same three-way distinction the app’s grid makes.</p>
     <dl class="cmds">
-      <dt>query</dt><dd>run SQL (or a Mongo/Redis command) and stream results in <code>table</code>, <code>csv</code>, <code>json</code>, <code>ndjson</code> formats</dd>
+      <dt>query</dt><dd>run statements and stream results in <code>table</code>, <code>csv</code>, <code>tsv</code>, <code>json</code>, <code>ndjson</code> formats</dd>
       <dt>export</dt><dd>write a full result set to a file</dd>
-      <dt>profiles</dt><dd>add, list, show, import/export named connections</dd>
+      <dt>profiles</dt><dd>add, list, show, import/export named connections, and set each one’s safety level</dd>
       <dt>catalog</dt><dd>browse databases, schemas, and tables</dd>
       <dt>history</dt><dd>list past queries, with full-text search</dd>
       <dt>doctor</dt><dd>check connectivity and configuration</dd>
+      <dt>engines</dt><dd>list and install the optional engines</dd>
     </dl>
 
     <h3 id="directives">Block directives</h3>
@@ -536,7 +559,9 @@ SELECT * FROM events;</code></pre>
       </div>
       <div class="card">
         <h3>Tunnels that fail closed</h3>
-        <p>SSH tunnels run in-process, with no listening port on your machine. Host keys are pinned on
+        <p>Turn on <strong>Connect over SSH</strong> in the connection dialog and give the SSH host, user, and a key
+        file or password (kept in the keychain); the database host and port are then dialled from the SSH host.
+        SSH tunnels run in-process, with no listening port on your machine. Host keys are pinned on
         first use, and the trust prompt is built so a dropped or unanswered prompt counts as
         <em>reject</em> — never silent acceptance. And the read-only badge <a href="#why">above</a>
         already told you the same kind of truth: it reports whether the server enforces the promise, or
@@ -575,10 +600,8 @@ SELECT * FROM events;</code></pre>
       requirement, datagrep isn’t your tool <em>yet</em>.
     </p>
     <ul class="notyet-list">
-      <li><strong>No inline cell editing.</strong> Every competitor in the table above has it. The plan is a staged-edit, review-before-commit model — because a naive implementation can update the wrong row, and that’s worse than not shipping it.</li>
-      <li><strong>No autocomplete.</strong> Planned as a restrained, lazily indexed version — our study found a bad autocomplete generates more anger than none.</li>
-      <li><strong>Elasticsearch is read-only</strong> — browsing and querying work, writes are not implemented.</li>
-      <li><strong>App-side gaps:</strong> no export UI (the CLI has <code>export</code>), no foreign-key click-through, no ER diagrams.</li>
+      <li><strong>App-side gaps:</strong> no foreign-key click-through, no ER diagrams.</li>
+      <li><strong>No TLS for PostgreSQL and MySQL.</strong> Use the built-in SSH tunnel across untrusted networks; see <a href="#security">Security</a>.</li>
       <li><strong>macOS only.</strong> No Linux or Windows app today.</li>
     </ul>
     <p class="foot">
