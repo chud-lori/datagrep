@@ -6,8 +6,8 @@
 
 **Every database in one native app. Free and open source.**
 
-Postgres, MySQL, SQLite, Redis, MongoDB and Elasticsearch — SQL and documents as
-equals, not one bolted onto the other. A native macOS app and a CLI, both over
+Postgres, MySQL, SQLite, Redis, MongoDB, Elasticsearch and eight optional
+engines — SQL and documents as equals, not one bolted onto the other. A native macOS app and a CLI, both over
 one Rust engine. No Electron, no JVM. A native Linux app (Qt6/C++) over the same
 engine is in progress — see [`ui/linux`](ui/linux/).
 
@@ -66,12 +66,29 @@ that looks final.
 | MySQL / MariaDB | ✅ | — | |
 | MongoDB | ✅ | — | schema inferred from a sample, and labelled as such |
 | Redis | ✅ | — | scan-only enumeration; never `KEYS *` |
-| Elasticsearch | ✅ | — | read-only, no writes yet |
+| Elasticsearch | ✅ | — | |
+| Oracle | ✅ | ✅ | optional engine, in the app bundle |
+| ClickHouse | ✅ | ✅ | optional engine, in the app bundle |
+| Trino | ✅ | ✅ | optional engine, in the app bundle |
+| Cassandra | ✅ | ✅ | optional engine, in the app bundle |
+| Neo4j | ✅ | ✅ | optional engine, in the app bundle |
+| etcd | ✅ | ✅ | optional engine, in the app bundle |
+| Snowflake | ✅ | ✅ | optional engine, downloaded on demand |
+| BigQuery | ✅ | ✅ | optional engine, downloaded on demand |
 
 > [!NOTE]
-> The CLI currently registers PostgreSQL and SQLite only. The other four are
-> reachable from the app. Wiring them into the CLI is one line per driver and is
-> tracked as open work.
+> The CLI registers PostgreSQL, SQLite and every optional engine. MySQL,
+> MongoDB, Redis and Elasticsearch are reachable from the app only.
+
+### Installing an optional engine
+
+The optional engines run as separate helper programs. The macOS app carries six
+of them inside its bundle. Snowflake and BigQuery are too large to bundle, so the
+connection dialog offers **Install Engine**, which downloads the engine and
+checks it against the SHA-256 built into datagrep. The CLI ships none of them:
+`datagrep engines list` shows what is installed, `datagrep engines install <id>`
+fetches one with the same check, and `install.sh --engine <id>` does it at
+install time.
 
 ## Install
 
@@ -168,8 +185,32 @@ command reads. The grid has a row-number gutter, and a result that stops at the
 500,000-row cap says "stopped at the 500,000-row limit — result incomplete"
 rather than showing a count that looks final.
 
-**Not there yet:** inline cell editing, autocomplete, an export UI, foreign-key
-click-through, ER diagrams.
+Cells are editable in the grid on all six built-in engines. Edits are staged,
+not sent: a bar above the grid counts them, **Discard** drops them, and nothing
+reaches the server until you commit. On Elasticsearch, a document that changed
+on the server in the meantime comes back as a conflict to resolve, not a silent
+overwrite.
+
+The editor autocompletes table names, and the columns of tables the statement
+names, from the connection's catalog. **Filter Rows** (⇧⌘F) adds column,
+operator and value rows above the grid and re-runs the statement with them. **Export Result…** (⇧⌘E, in the File menu) writes the current result
+to a file. ⌘S saves an editor tab under a name, so it survives as a saved query
+rather than an untitled scratch tab.
+
+Each connection has a **safety level**, from *Silent* (run everything) through
+*Warn on writes* and *Warn on every query* to *Authenticate on writes* and
+*Authenticate on every query*. A warning shows the exact statements before
+anything is sent; authentication needs Touch ID or the connection name typed
+out. The CLI uses the same levels: `datagrep profiles safety <name> <level>`, and
+`--acknowledge` or `--confirm <name>` on `query` and `export`.
+
+**Connect over SSH** in the connection dialog takes an SSH host, user, and a key
+file or password (kept in the keychain). The database host and port are dialled
+from the SSH host, and a host datagrep has not seen before shows its key
+fingerprint for you to confirm first.
+
+**Not there yet:** foreign-key click-through, ER diagrams, TLS for PostgreSQL
+and MySQL (see [Security](#security)).
 
 ## CLI quickstart
 
@@ -193,7 +234,8 @@ $ datagrep query --profile reports -f report.sql --format json | jq '.[].email'
 again from a field that is *absent* from a document — three distinct facts that
 most clients collapse into one blank cell.
 
-Commands: `query`, `export`, `profiles`, `catalog`, `history`, `doctor`.
+Commands: `query`, `export`, `profiles`, `catalog`, `history`, `doctor`,
+`engines`.
 A password in a connection URL is moved to the OS keychain on import; profiles
 store only a reference to it.
 
