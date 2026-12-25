@@ -80,12 +80,11 @@ pub(crate) fn apply_import(
 
     let mut summary = ImportSummary::default();
 
-    if strategy == ImportStrategy::Replace {
-        // Children before parents: profile references folder and tunnel.
-        summary.profiles_removed = tx.execute("DELETE FROM profile", [])?;
-        summary.folders_removed = tx.execute("DELETE FROM folder", [])?;
-        summary.tunnels_removed = tx.execute("DELETE FROM tunnel", [])?;
-    }
+    // Replace removes only what the bundle lacks: deleting a kept profile would cascade away its history.
+    let ids = |rows: Vec<&String>| serde_json::to_string(&rows);
+    let keep_folders = ids(bundle.folder.iter().map(|f| &f.id).collect())?;
+    let keep_profiles = ids(bundle.profile.iter().map(|p| &p.id).collect())?;
+    let keep_tunnels = ids(bundle.tunnel.iter().map(|t| &t.id).collect())?;
 
     for f in bundle.folder {
         tx.execute(
@@ -179,6 +178,16 @@ pub(crate) fn apply_import(
             ],
         )?;
         summary.profiles_upserted += 1;
+    }
+
+    if strategy == ImportStrategy::Replace {
+        // Children before parents: profile references folder and tunnel.
+        let missing = |table: &str| {
+            format!("DELETE FROM {table} WHERE id NOT IN (SELECT value FROM json_each(?1))")
+        };
+        summary.profiles_removed = tx.execute(&missing("profile"), [keep_profiles])?;
+        summary.folders_removed = tx.execute(&missing("folder"), [keep_folders])?;
+        summary.tunnels_removed = tx.execute(&missing("tunnel"), [keep_tunnels])?;
     }
 
     tx.commit()?;
