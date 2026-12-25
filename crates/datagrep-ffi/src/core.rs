@@ -143,7 +143,13 @@ impl CoreInner {
             .await
             .map_err(|e| format!("could not resolve the secret for `{}`: {e}", profile.name))?;
         if let Some(driver) = crate::drivers::driver_for(&profile.driver_id) {
-            if let Some(field) = driver.config_schema().fields.iter().find(|f| f.secret) {
+            let schema = driver.config_schema();
+            let secret_fields: Vec<_> = schema.fields.iter().filter(|f| f.secret).collect();
+            let field = secret_fields
+                .iter()
+                .find(|f| reference.field() == Some(&*f.key))
+                .or(secret_fields.first());
+            if let Some(field) = field {
                 config.values.insert(
                     field.key.to_string(),
                     ConfigValue::Str(secret.expose().to_string()),
