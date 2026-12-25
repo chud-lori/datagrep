@@ -385,7 +385,12 @@ fn classify_explain(toks: &[Lexeme<'_>], mut idx: usize, dialect: SqlDialect) ->
         "EXTENDED",
         "PARTITIONS",
     ];
-    let is_analyze = |t: &Lexeme<'_>| matches!(t, Lexeme::Word(w) if w.eq_ignore_ascii_case("ANALYZE") || w.eq_ignore_ascii_case("ANALYSE"));
+    // Postgres takes a quoted option name, and `"analyze"` or a U& escape of it runs the statement.
+    let is_analyze = |t: &Lexeme<'_>| match t {
+        Lexeme::Word(w) => w.eq_ignore_ascii_case("ANALYZE") || w.eq_ignore_ascii_case("ANALYSE"),
+        Lexeme::QuotedIdent(_) => true,
+        _ => false,
+    };
     let start = idx;
     if matches!(toks.get(idx), Some(Lexeme::Open)) {
         idx = match skip_balanced(toks, idx) {
@@ -1414,6 +1419,11 @@ mod tests {
             Write
         );
         assert_eq!(classify("EXPLAIN (ANALYZE"), Unknown);
+        assert_eq!(classify(r#"EXPLAIN ("analyze") DELETE FROM t"#), Write);
+        assert_eq!(
+            classify(r#"EXPLAIN (U&"\0061nalyze") DELETE FROM t"#),
+            Write
+        );
         assert_eq!(classify("explain select 1"), Read);
     }
 
