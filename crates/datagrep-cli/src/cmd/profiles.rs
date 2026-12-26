@@ -441,7 +441,12 @@ mod tests {
             .with_ansi(false)
             .finish();
 
-        let errors = tracing::subscriber::with_default(subscriber, || {
+        // Global, not scoped: a callsite another test thread registers first is cached against that thread's subscriber.
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("no other test installs a subscriber");
+        // Callsites registered while the global was being installed cached the old no-op subscriber.
+        tracing::callsite::rebuild_interest_cache();
+        let errors = {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -465,7 +470,7 @@ mod tests {
                 }
                 errors
             })
-        });
+        };
 
         let text = log.text();
         assert!(
