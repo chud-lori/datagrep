@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 use crate::query::{CancelReport, QueryEvent, QueryId, QueryMgr};
 use crate::registry::DriverRegistry;
 use crate::safety::{SafetyDecision, SafetyGate};
-use crate::session::{guarded, PoolPolicy, Session, SessionRegistry};
+use crate::session::{guarded, ConnLease, PoolPolicy, Session, SessionRegistry};
 use crate::store::{GlobalBudget, MemoryPolicy, RowWindow};
 use crate::timer::TimerWheel;
 use crate::{read, write};
@@ -185,8 +185,7 @@ impl CoreApi {
     }
 
     pub async fn run_query(&self, id: ProfileId, req: Request) -> Result<QueryId, DbError> {
-        let session = self.session(id)?;
-        let lease = session.acquire().await?;
+        let lease = self.lease(id).await?;
         self.queries.run(lease, req).await
     }
 
@@ -196,9 +195,17 @@ impl CoreApi {
         req: Request,
         sink: &mut dyn crate::export::ExportSink,
     ) -> Result<crate::export::ExportStats, DbError> {
-        let session = self.session(id)?;
-        let lease = session.acquire().await?;
+        let lease = self.lease(id).await?;
         crate::export::run_export_on(&lease, req, sink).await
+    }
+
+    // The client-side classifier passes statements it cannot name, so a read-only profile asks the server too.
+    async fn lease(&self, id: ProfileId) -> Result<ConnLease, DbError> {
+        let lease = self.session(id)?.acquire().await?;
+        if read(&self.profiles).get(&id).is_some_and(|p| p.read_only) {
+            lease.set_read_only(true).await?;
+        }
+        Ok(lease)
     }
 
     pub async fn get_rows(&self, qid: QueryId, range: Range<u64>) -> Result<RowWindow, DbError> {
