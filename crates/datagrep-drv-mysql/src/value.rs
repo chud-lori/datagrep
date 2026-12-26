@@ -274,9 +274,14 @@ pub fn decode_value(col: &Column, v: MyValue) -> Value {
         MyValue::Float(f) => Value::F64(f64::from(f)),
         MyValue::Double(d) => Value::F64(d),
         MyValue::Date(y, mo, d, h, mi, s, us) => {
-            if y == 0 && mo == 0 && d == 0 {
-                // "0000-00-00": not a real calendar day.
-                return zero_date_value(&native_type_name(col), &format!("{y:04}-{mo:02}-{d:02}"));
+            if mo == 0 || d == 0 {
+                // "0000-00-00" or "2024-00-15": not a real calendar day.
+                let text = match ct {
+                    MYSQL_TYPE_DATE | MYSQL_TYPE_NEWDATE => format!("{y:04}-{mo:02}-{d:02}"),
+                    _ if us > 0 => format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}.{us:06}"),
+                    _ => format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}"),
+                };
+                return zero_date_value(&native_type_name(col), &text);
             }
             match ct {
                 MYSQL_TYPE_DATE | MYSQL_TYPE_NEWDATE => {
@@ -367,10 +372,8 @@ fn decode_bytes(col: &Column, raw: Vec<u8>) -> Value {
         }
         MYSQL_TYPE_DATE | MYSQL_TYPE_NEWDATE => {
             let s = text!();
-            if s.starts_with("0000-00-00") {
-                return zero_date_value(&native_type_name(col), s);
-            }
             match parse_date_text(s) {
+                Some((_, m, d)) if m == 0 || d == 0 => zero_date_value(&native_type_name(col), s),
                 Some((y, m, d)) => Value::Date(days_from_civil(y, m, d) as i32),
                 None => unsupported(col, &raw),
             }
@@ -380,14 +383,14 @@ fn decode_bytes(col: &Column, raw: Vec<u8>) -> Value {
         | MYSQL_TYPE_TIMESTAMP
         | MYSQL_TYPE_TIMESTAMP2 => {
             let s = text!();
-            if s.starts_with("0000-00-00") {
-                return zero_date_value(&native_type_name(col), s);
-            }
             let (date_part, time_part) = match s.split_once(' ') {
                 Some((a, b)) => (a, b),
                 None => (s, "00:00:00"),
             };
             match (parse_date_text(date_part), parse_time_text(time_part)) {
+                (Some((_, mo, d)), _) if mo == 0 || d == 0 => {
+                    zero_date_value(&native_type_name(col), s)
+                }
                 (Some((y, mo, d)), Some((h, mi, sec, us))) => Value::Timestamp {
                     micros: timestamp_micros(y, mo, d, h, mi, sec, us),
                     tz: tz_for(ct),
@@ -722,6 +725,39 @@ mod tests {
         match v {
             Value::Unsupported { raw, .. } => assert_eq!(&raw[..], b"0000-00-00"),
             other => panic!("expected Unsupported, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_zero_month_or_day_is_never_decoded_as_a_real_day() {
+        let date = col(ColumnType::MYSQL_TYPE_DATE);
+        let dt = col(ColumnType::MYSQL_TYPE_DATETIME);
+        let cases = [
+            (&date, MyValue::Bytes(b"2024-00-15".to_vec()), "2024-00-15"),
+            (&date, MyValue::Bytes(b"2024-03-00".to_vec()), "2024-03-00"),
+            (
+                &dt,
+                MyValue::Bytes(b"2024-00-15 10:20:30".to_vec()),
+                "2024-00-15 10:20:30",
+            ),
+            (&date, MyValue::Date(2024, 0, 15, 0, 0, 0, 0), "2024-00-15"),
+            (&date, MyValue::Date(2024, 3, 0, 0, 0, 0, 0), "2024-03-00"),
+            (
+                &dt,
+                MyValue::Date(0, 0, 0, 0, 0, 0, 0),
+                "0000-00-00 00:00:00",
+            ),
+            (
+                &dt,
+                MyValue::Date(2024, 0, 15, 10, 20, 30, 0),
+                "2024-00-15 10:20:30",
+            ),
+        ];
+        for (c, v, want) in cases {
+            match decode_value(c, v) {
+                Value::Unsupported { display, .. } => assert_eq!(&*display, want),
+                other => panic!("{want}: expected Unsupported, got {other:?}"),
+            }
         }
     }
 
