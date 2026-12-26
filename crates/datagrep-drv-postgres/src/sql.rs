@@ -68,7 +68,7 @@ pub fn field_path_expr(path: &FieldPath) -> Result<String, DbError> {
         }
         match seg {
             PathSeg::Field(name) => {
-                if name.contains(['{', '}', ',', '"']) {
+                if name.contains(['{', '}', ',', '"', '\'', '\\']) {
                     return Err(DbError::Unsupported {
                         feature: format!("field name unsafe for jsonb path: {name:?}"),
                     });
@@ -637,6 +637,17 @@ mod tests {
     fn nested_field_path_becomes_jsonb_extraction() {
         let expr = field_path_expr(&"address.city".parse().unwrap()).unwrap();
         assert_eq!(expr, "\"address\"#>>'{city}'");
+    }
+
+    #[test]
+    fn jsonb_path_rejects_quote_smuggling() {
+        for name in ["a' OR true OR 'b", "a\\"] {
+            let path = FieldPath::new(vec![
+                PathSeg::Field(Arc::from("doc")),
+                PathSeg::Field(Arc::from(name)),
+            ]);
+            assert!(field_path_expr(&path).is_err(), "{name:?} was accepted");
+        }
     }
 
     #[test]
