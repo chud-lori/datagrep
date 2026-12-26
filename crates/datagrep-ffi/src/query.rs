@@ -418,6 +418,18 @@ async fn run_to_completion(
         .await
         .map_err(|e| refusal(shared, id, e))?;
 
+    // Published so cancel and free reach this statement too; a stop pressed while it was accepted is honoured now.
+    let cancel_now = {
+        let mut inner = shared.lock();
+        inner.qid = Some(qid);
+        inner.cancel_requested
+    };
+    if cancel_now {
+        if let Ok(report) = shared.core.api.cancel(qid).await {
+            shared.lock().cancel_report = Some(report);
+        }
+    }
+
     let result = match shared.core.api.queries().store(qid) {
         Some(store) => {
             let mut watch = store.subscribe();
@@ -435,6 +447,7 @@ async fn run_to_completion(
         }
         None => Ok(()),
     };
+    shared.lock().qid = None;
     shared.core.api.close_query(qid).await;
     result
 }
