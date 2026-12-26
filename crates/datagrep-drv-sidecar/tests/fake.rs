@@ -514,6 +514,28 @@ async fn three_crashes_in_a_minute_make_connect_fail_fast() {
 }
 
 #[tokio::test]
+async fn killing_a_sidecar_that_ignores_cancel_is_not_a_crash() {
+    let d = driver("ok");
+    for _ in 0..3 {
+        let conn = connect(&d).await;
+        let mut cursor = conn.execute(Request::native("deaf")).await.unwrap();
+        let canceller = conn.canceller();
+        let cancel = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            canceller.cancel().await
+        });
+        within(Duration::from_secs(6), cursor.next_batch(hint(10)))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            cancel.await.unwrap().unwrap(),
+            CancelOutcome::ClientAbandoned
+        );
+    }
+    connect(&d).await;
+}
+
+#[tokio::test]
 async fn closing_connections_is_not_a_crash() {
     let d = driver("ok").with_linger(Duration::ZERO);
     for _ in 0..4 {

@@ -52,7 +52,7 @@ impl Link {
             conn = self.conn,
             "sidecar did not settle after a cancel; killing it"
         );
-        self.process.kill();
+        self.process.stop();
         false
     }
 }
