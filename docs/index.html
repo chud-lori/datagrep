@@ -551,8 +551,8 @@ SELECT * FROM events;</code></pre>
       consequence stands: across an untrusted network, use the built-in SSH tunnel. That is the
       supported answer until the drivers grow TLS.</li>
       <li><strong>A profile bundle is executable.</strong> A profile’s secret can be an
-      <code>exec:</code> command, and import does not gate that yet. Treat a bundle you did not write
-      exactly as you would treat a shell script from the same source: read it before importing it.</li>
+      <code>exec:</code> command. Import refuses one unless you pass <code>--trust-secret-refs</code>, so
+      treat a bundle you did not write exactly as you would treat a shell script from the same source: read it first.</li>
       <li><strong>No external audit, one maintainer, ad-hoc code signing.</strong> datagrep is pre-1.0
       and not notarized — this page says so rather than implying otherwise.</li>
     </ul>

@@ -236,7 +236,8 @@ FFI entry point contains panics behind `catch_unwind`.
 >   rather than downgrade silently, and the built-in SSH tunnel is the answer
 >   across untrusted networks.
 > - **An imported profile bundle can carry `exec:` secret references**, which run
->   on first connect. Read a bundle before importing it.
+>   on first connect. Import refuses them unless you pass `--trust-secret-refs`,
+>   so read a bundle before passing it.
 
 The full threat model, the open gaps, and how to report a vulnerability
 privately: [SECURITY.md](SECURITY.md).
