@@ -162,6 +162,8 @@ pub enum ProfilesCommand {
         merge: bool,
         #[arg(long, group = "strategy")]
         replace: bool,
+        #[arg(long)]
+        trust_secret_refs: bool,
     },
 }
 

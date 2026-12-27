@@ -351,6 +351,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_only_profile_refuses_a_write_the_classifier_cannot_name() {
+        let ctx = crate::context::test_ctx();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("ro.db");
+        temp_sqlite_profile(&ctx.store, "rw", &db_path).await;
+        temp_sqlite_profile(&ctx.store, "ro", &db_path).await;
+        let mut profile = ctx.find_profile("ro").await.unwrap();
+        profile.read_only = true;
+        ctx.store.update_profile(profile).await.unwrap();
+        let args = |profile: &str, command: &str| QueryArgs {
+            safety: Default::default(),
+            profile: profile.to_string(),
+            file: None,
+            command: Some(command.to_string()),
+            stdin: None,
+            format: OutputFormat::Csv,
+            limit: None,
+            timeout: None,
+            out: Some(dir.path().join("out.csv")),
+        };
+
+        assert!(run(&ctx, &args("ro", "PRAGMA user_version = 7"))
+            .await
+            .is_err());
+
+        run(&ctx, &args("rw", "PRAGMA user_version")).await.unwrap();
+        let written = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
+        assert_eq!(
+            written, "user_version\r\n0\r\n",
+            "the write reached the database"
+        );
+    }
+
+    #[tokio::test]
     async fn limit_directive_caps_rows_and_still_succeeds() {
         let ctx = crate::context::test_ctx();
         let dir = tempfile::tempdir().unwrap();
