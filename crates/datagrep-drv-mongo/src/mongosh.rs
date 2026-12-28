@@ -376,8 +376,16 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
     }
 
+    // Tests that fork hold this: a fork while another test still has its fake open for
+    // writing leaks that fd into the child, and exec of the fake then fails with ETXTBSY.
+    fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn run_against_a_missing_binary_is_a_spawn_error() {
+        let _spawn = spawn_lock();
         let missing = Path::new("/nonexistent/datagrep/mongosh");
         let err = run(
             missing,
@@ -402,6 +410,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hung_mongosh_is_killed_at_the_timeout() {
+        let _spawn = spawn_lock();
         let fake = fake_mongosh("hang", "exec sleep 30");
         let started = Instant::now();
         let err = run(
@@ -419,6 +428,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn oversized_output_is_stopped_not_buffered() {
+        let _spawn = spawn_lock();
         let fake = fake_mongosh("flood", "exec yes '{}'");
         let err = run(&fake, "mongodb://h/db", "x", Duration::from_secs(30)).unwrap_err();
         let _ = std::fs::remove_file(&fake);
@@ -428,6 +438,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn script_reaches_mongosh_as_one_argv_element() {
+        let _spawn = spawn_lock();
         let fake = fake_mongosh("echo", r#"printf '%s' "$5" | tail -n 1 | sed 's/.*/"&"/'"#);
         let script = "'; echo injected; '$(id) `id`";
         let value = run(&fake, "mongodb://h/db", script, Duration::from_secs(10)).unwrap();
