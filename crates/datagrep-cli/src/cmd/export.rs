@@ -35,7 +35,8 @@ pub async fn run(ctx: &Context, args: &ExportArgs) -> Result<(), CliError> {
         .map_err(CliError::usage)?;
     let deadline = timeout.map(|d| Instant::now() + d);
 
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&args.out)?);
+    let pending = Pending::new(&args.out);
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&pending.path)?);
     let stderr_is_tty = std::io::stderr().is_terminal();
 
     let mut statement_index = 0usize;
@@ -47,12 +48,15 @@ pub async fn run(ctx: &Context, args: &ExportArgs) -> Result<(), CliError> {
             continue;
         }
 
+        if default_profile.read_only {
+            super::query::refuse_writes(language, stmt_text, statement_index)?;
+        }
         super::safety::clear(ctx, default_id, stmt_text, &args.safety)?;
 
         let opts = ExecOpts {
             timeout,
             row_limit: args.limit,
-            read_only_assert: false,
+            read_only_assert: default_profile.read_only,
         };
         let req = Request::Native {
             text: Arc::from(stmt_text),
@@ -78,6 +82,7 @@ pub async fn run(ctx: &Context, args: &ExportArgs) -> Result<(), CliError> {
 
         if timed_out {
             out.flush()?;
+            pending.commit()?;
             return Err(CliError::query(format!(
                 "export stopped by --timeout after {rows_this_statement} rows: {} is INCOMPLETE",
                 args.out.display()
@@ -89,8 +94,46 @@ pub async fn run(ctx: &Context, args: &ExportArgs) -> Result<(), CliError> {
         return Err(CliError::usage("no statements to run (empty input)"));
     }
     out.flush()?;
+    pending.commit()?;
     eprintln!("done: {total_rows} rows written to {}", args.out.display());
     Ok(())
+}
+
+// Rows go to a file beside the target, renamed over it only once the export ends, so a failed query keeps the old file.
+struct Pending<'a> {
+    target: &'a std::path::Path,
+    path: std::path::PathBuf,
+}
+
+impl<'a> Pending<'a> {
+    fn new(target: &'a std::path::Path) -> Self {
+        // A device or pipe such as /dev/stdout cannot be renamed over, so it is written directly.
+        let path = match (target.metadata(), target.file_name()) {
+            (Ok(meta), _) if !meta.is_file() => target.to_path_buf(),
+            (_, Some(name)) => target.with_file_name(format!(
+                ".{}.{}.partial",
+                name.to_string_lossy(),
+                std::process::id()
+            )),
+            (_, None) => target.to_path_buf(),
+        };
+        Self { target, path }
+    }
+
+    fn commit(&self) -> std::io::Result<()> {
+        if self.path != self.target {
+            std::fs::rename(&self.path, self.target)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if self.path != self.target {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 fn map_export_err(err: DbError) -> CliError {
@@ -301,6 +344,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn export_on_a_read_only_profile_refuses_a_write() {
+        let ctx = crate::context::test_ctx();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("ro.db");
+        sqlite_profile(&ctx.store, "roexport", &db_path).await;
+        let mut profile = ctx.find_profile("roexport").await.unwrap();
+        profile.read_only = true;
+        ctx.store.update_profile(profile).await.unwrap();
+        let args = |command: &str, out: &str| ExportArgs {
+            safety: Default::default(),
+            profile: "roexport".to_string(),
+            file: None,
+            command: Some(command.to_string()),
+            format: OutputFormat::Csv,
+            out: dir.path().join(out),
+            limit: None,
+            timeout: None,
+        };
+
+        let err = run(&ctx, &args("CREATE TABLE t (id INTEGER)", "w.csv"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, crate::exit::ExitKind::QueryError);
+
+        run(
+            &ctx,
+            &args("SELECT count(*) AS n FROM sqlite_master", "r.csv"),
+        )
+        .await
+        .unwrap();
+        let tables = std::fs::read_to_string(dir.path().join("r.csv")).unwrap();
+        assert_eq!(tables, "n\r\n0\r\n", "the CREATE reached the database");
+    }
+
+    #[tokio::test]
     async fn export_of_200k_rows_never_grows_the_result_store() {
         let ctx = crate::context::test_ctx();
         let dir = tempfile::tempdir().unwrap();
@@ -450,5 +528,37 @@ mod tests {
         };
         let err = run(&ctx, &args).await.unwrap_err();
         assert_eq!(err.kind, crate::exit::ExitKind::UsageError);
+    }
+
+    #[tokio::test]
+    async fn a_failed_export_leaves_the_existing_file_alone() {
+        let ctx = crate::context::test_ctx();
+        let dir = tempfile::tempdir().unwrap();
+        sqlite_profile(&ctx.store, "failexport", &dir.path().join("f.db")).await;
+        let out_dir = tempfile::tempdir().unwrap();
+        let out_path = out_dir.path().join("keep.csv");
+        std::fs::write(&out_path, "earlier export\n").unwrap();
+
+        let args = ExportArgs {
+            safety: Default::default(),
+            profile: "failexport".to_string(),
+            file: None,
+            command: Some("SELECT * FROM no_such_table".to_string()),
+            format: OutputFormat::Csv,
+            out: out_path.clone(),
+            limit: None,
+            timeout: None,
+        };
+        run(&ctx, &args).await.unwrap_err();
+
+        assert_eq!(
+            std::fs::read_to_string(&out_path).unwrap(),
+            "earlier export\n"
+        );
+        assert_eq!(
+            std::fs::read_dir(out_dir.path()).unwrap().count(),
+            1,
+            "a temp file was left behind"
+        );
     }
 }

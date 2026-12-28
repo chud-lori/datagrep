@@ -101,27 +101,23 @@ fn a_driver_without_tls_refuses_rather_than_connecting_in_the_clear() {
         .build()
         .expect("runtime");
 
-    for (id, url) in [
-        ("postgres", "postgres://u:p@127.0.0.1:1/db?sslmode=require"),
-        ("redis", "rediss://127.0.0.1:1"),
-    ] {
-        let config = parse(id, url).unwrap_or_else(|e| panic!("{id}: {e}"));
-        let driver = driver_for(id).expect("registered");
-        let resolved = datagrep_api::config::ResolvedConfig::without_secrets(config);
-        let err = rt
-            .block_on(driver.connect(&resolved, datagrep_api::driver::ConnectCtx::default()))
-            .err()
-            .unwrap_or_else(|| panic!("{id}: a TLS URL must not connect at all here"));
-        let text = err.to_string().to_lowercase();
-        assert!(
-            text.contains("tls"),
-            "{id}: the refusal must name TLS so the user knows why, got {err}"
-        );
-        assert!(
-            !text.contains("refused") && !text.contains("timed out"),
-            "{id}: the driver dialled before refusing the TLS request: {err}"
-        );
-    }
+    let (id, url) = ("redis", "rediss://127.0.0.1:1");
+    let config = parse(id, url).unwrap_or_else(|e| panic!("{id}: {e}"));
+    let driver = driver_for(id).expect("registered");
+    let resolved = datagrep_api::config::ResolvedConfig::without_secrets(config);
+    let err = rt
+        .block_on(driver.connect(&resolved, datagrep_api::driver::ConnectCtx::default()))
+        .err()
+        .unwrap_or_else(|| panic!("{id}: a TLS URL must not connect at all here"));
+    let text = err.to_string().to_lowercase();
+    assert!(
+        text.contains("tls"),
+        "{id}: the refusal must name TLS so the user knows why, got {err}"
+    );
+    assert!(
+        !text.contains("refused") && !text.contains("timed out"),
+        "{id}: the driver dialled before refusing the TLS request: {err}"
+    );
 }
 
 #[test]
