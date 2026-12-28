@@ -69,18 +69,7 @@ pub async fn run(ctx: &Context, args: &QueryArgs) -> Result<(), CliError> {
             let stmt_language = crate::drivers::language_for_driver(&profile.driver_id)
                 .map(datagrep_lang::language_for)
                 .unwrap_or(language);
-            let class = stmt_language.classify(stmt_text);
-            if matches!(
-                class,
-                StatementClass::Write | StatementClass::Ddl | StatementClass::Admin
-            ) {
-                return Err(CliError::query(format!(
-                    "statement {} blocked by the read-only guard (client-side); \
-                     {class:?} statement: {}",
-                    statement_index + 1,
-                    preview(stmt_text)
-                )));
-            }
+            refuse_writes(stmt_language, stmt_text, statement_index)?;
         }
 
         super::safety::clear(ctx, profile_id, stmt_text, &args.safety)?;
@@ -154,6 +143,26 @@ pub async fn run(ctx: &Context, args: &QueryArgs) -> Result<(), CliError> {
     }
 
     let _ = any_cancelled;
+    Ok(())
+}
+
+pub(super) fn refuse_writes(
+    language: &dyn datagrep_lang::Language,
+    stmt_text: &str,
+    statement_index: usize,
+) -> Result<(), CliError> {
+    let class = language.classify(stmt_text);
+    if matches!(
+        class,
+        StatementClass::Write | StatementClass::Ddl | StatementClass::Admin
+    ) {
+        return Err(CliError::query(format!(
+            "statement {} blocked by the read-only guard (client-side); \
+             {class:?} statement: {}",
+            statement_index + 1,
+            preview(stmt_text)
+        )));
+    }
     Ok(())
 }
 
@@ -348,6 +357,40 @@ mod tests {
         let err = run(&ctx, &args).await.unwrap_err();
         assert_eq!(err.kind, crate::exit::ExitKind::QueryError);
         assert!(err.message.contains("read-only guard"));
+    }
+
+    #[tokio::test]
+    async fn read_only_profile_refuses_a_write_the_classifier_cannot_name() {
+        let ctx = crate::context::test_ctx();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("ro.db");
+        temp_sqlite_profile(&ctx.store, "rw", &db_path).await;
+        temp_sqlite_profile(&ctx.store, "ro", &db_path).await;
+        let mut profile = ctx.find_profile("ro").await.unwrap();
+        profile.read_only = true;
+        ctx.store.update_profile(profile).await.unwrap();
+        let args = |profile: &str, command: &str| QueryArgs {
+            safety: Default::default(),
+            profile: profile.to_string(),
+            file: None,
+            command: Some(command.to_string()),
+            stdin: None,
+            format: OutputFormat::Csv,
+            limit: None,
+            timeout: None,
+            out: Some(dir.path().join("out.csv")),
+        };
+
+        assert!(run(&ctx, &args("ro", "PRAGMA user_version = 7"))
+            .await
+            .is_err());
+
+        run(&ctx, &args("rw", "PRAGMA user_version")).await.unwrap();
+        let written = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
+        assert_eq!(
+            written, "user_version\r\n0\r\n",
+            "the write reached the database"
+        );
     }
 
     #[tokio::test]
