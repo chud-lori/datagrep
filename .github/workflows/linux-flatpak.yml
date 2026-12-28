@@ -32,6 +32,8 @@ on:
       - "sidecar/**"
       - ".github/workflows/linux-flatpak.yml"
   workflow_dispatch:
+  # release.yml calls this on each v* tag and attaches the bundle to the release.
+  workflow_call:
 
 concurrency:
   group: linux-flatpak-${{ github.ref }}
