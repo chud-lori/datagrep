@@ -9,6 +9,7 @@ use tokio_postgres::{CancelToken, Client, Config};
 use datagrep_api::error::DbError;
 
 use crate::error::map_pg_error;
+use crate::tls::MakeRustls;
 
 pub const MAX_SESSIONS: usize = 8;
 
@@ -58,6 +59,7 @@ impl Deref for PooledClient {
 
 pub struct PgPool {
     config: Config,
+    tls: Option<MakeRustls>,
     connect_timeout: Duration,
     slots: StdMutex<Vec<Slot>>,
     cancel_tokens: StdMutex<Vec<CancelToken>>,
@@ -66,9 +68,15 @@ pub struct PgPool {
 }
 
 impl PgPool {
-    pub fn with_primary(config: Config, connect_timeout: Duration, client: Client) -> Arc<Self> {
+    pub fn with_primary(
+        config: Config,
+        tls: Option<MakeRustls>,
+        connect_timeout: Duration,
+        client: Client,
+    ) -> Arc<Self> {
         let pool = Arc::new(Self {
             config,
+            tls,
             connect_timeout,
             slots: StdMutex::new(Vec::new()),
             cancel_tokens: StdMutex::new(vec![client.cancel_token()]),
@@ -189,20 +197,14 @@ impl PgPool {
     }
 
     async fn connect_one(&self) -> Result<Client, DbError> {
-        let connect_fut = self.config.connect(tokio_postgres::NoTls);
-        let (client, connection) = tokio::time::timeout(self.connect_timeout, connect_fut)
+        let connect_fut = crate::tls::connect(&self.config, self.tls.as_ref());
+        let client = tokio::time::timeout(self.connect_timeout, connect_fut)
             .await
-            .map_err(|_| DbError::Timeout)?
-            .map_err(|e| DbError::Connect(e.to_string()))?;
+            .map_err(|_| DbError::Timeout)??;
         self.cancel_tokens
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(client.cancel_token());
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!(error = %e, "postgres connection task ended with an error");
-            }
-        });
         Ok(client)
     }
 
@@ -243,6 +245,10 @@ impl PgPool {
         *self.read_only.lock().unwrap_or_else(|e| e.into_inner()) = Some(on);
         let _session = self.acquire().await?;
         Ok(())
+    }
+
+    pub fn tls(&self) -> Option<&MakeRustls> {
+        self.tls.as_ref()
     }
 
     pub fn cancel_tokens(&self) -> Vec<CancelToken> {

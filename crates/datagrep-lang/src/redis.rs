@@ -157,7 +157,14 @@ fn decode_double_escape(rest: &[u8]) -> (char, usize) {
             let lo = hex_nibble(rest[2]);
             (((hi << 4) | lo) as char, 3)
         }
-        Some(&b) => (b as char, 1),
+        Some(&b) => {
+            // `rest` starts on a char boundary, so this decodes the whole escaped character.
+            let len = utf8_len(b).min(rest.len());
+            let ch = std::str::from_utf8(&rest[..len])
+                .ok()
+                .and_then(|s| s.chars().next());
+            (ch.unwrap_or(char::REPLACEMENT_CHARACTER), len)
+        }
         None => ('\\', 0),
     }
 }
@@ -458,6 +465,11 @@ mod tests {
             arg_values(r#"SET key "\x41\x42""#),
             vec!["SET", "key", "AB"]
         );
+    }
+
+    #[test]
+    fn an_escaped_non_ascii_character_is_kept_whole() {
+        assert_eq!(arg_values(r#"GET "\é!""#), vec!["GET", "é!"]);
     }
 
     #[test]

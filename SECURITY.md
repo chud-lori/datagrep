@@ -77,7 +77,7 @@ those values across the C ABI into the Swift UI.
   (`crates/datagrep-ffi/src/ffi_util.rs`). A Rust panic unwinding across the C
   ABI is undefined behaviour, so this is load-bearing, not defensive style.
 - One TLS stack, where there is one at all. The drivers that speak TLS —
-  Elasticsearch and MongoDB — use rustls + ring, and `deny.toml` bans
+  PostgreSQL, Elasticsearch and MongoDB — use rustls + ring, and `deny.toml` bans
   `native-tls`/`openssl`/`openssl-sys` so a transitive default feature cannot
   quietly add a second stack with different defaults.
 - The ClickHouse engine runs out of process, in a Go sidecar, and its TLS is
@@ -150,15 +150,19 @@ those values across the C ABI into the Swift UI.
   app never passes that variable.
 
 **Be clear about TLS, because this is the gap most likely to matter to you:**
-PostgreSQL and MySQL connections are **not encrypted**. The PostgreSQL driver
-implements no TLS at all and refuses any `sslmode` other than `disable`
-(`crates/datagrep-drv-postgres/src/driver.rs`); the MySQL driver compiles TLS
-out entirely (`mysql_async` `minimal` features). Both fail loudly rather than
-downgrading silently — an `sslmode=require` URL is rejected, not quietly
-honoured in plaintext — but the practical consequence stands: **do not connect
-datagrep to a PostgreSQL or MySQL server across an untrusted network without an
-SSH tunnel.** Tunnels are supported (`crates/datagrep-tunnel`) and are the
-supported answer until the drivers grow TLS.
+MySQL connections are **not encrypted**. The MySQL driver compiles TLS out
+entirely (`mysql_async` `minimal` features), so **do not connect datagrep to a
+MySQL server across an untrusted network without an SSH tunnel.** Tunnels are
+supported (`crates/datagrep-tunnel`) and are the supported answer until the
+driver grows TLS.
+
+PostgreSQL speaks TLS (`crates/datagrep-drv-postgres/src/tls.rs`). With
+`sslmode` set to `require`, `verify-ca` or `verify-full`, the certificate chain
+and the host name are always verified: against the bundled Mozilla roots, or
+only against the file `sslrootcert` (the `tls_ca` field) names. There is no
+mode that accepts an unverified certificate, so `require` is stricter here than
+in libpq. The server must accept TLS: datagrep never falls back to plaintext
+once TLS is asked for. SCRAM channel binding is not implemented.
 
 **What is not in place yet** (tracked in
 [issue #5](https://github.com/chud-lori/datagrep/issues/5)):
@@ -225,11 +229,12 @@ tunnel definition, and every `secret_ref` string.
 > feature — it is how `op read …` and `aws rds generate-db-auth-token …` work
 > — but it means an imported profile carrying an `exec:` reference runs the
 > importer's chosen command, as you, with your environment, the first time
-> that profile is connected. Nothing at import time currently flags or
-> confirms this.
+> that profile is connected. `datagrep profiles import` therefore refuses a
+> bundle with any `exec:` or `env:` reference and names the profile, unless
+> you pass `--trust-secret-refs`.
 >
-> Before importing a bundle you did not write: read it, and grep it for
-> `exec:` and `env:`.
+> Before passing that flag for a bundle you did not write: read it, and grep
+> it for `exec:` and `env:`.
 
 Two further properties of import worth knowing:
 
@@ -242,11 +247,9 @@ Two further properties of import worth knowing:
   listener fails closed — but a user who clicks through the prompt has pinned
   the attacker's key.
 
-**Not in place yet:** an import-time confirmation for `exec:` **and `env:`**
-references, and a warning on `Replace`. Both are open work; until then the
-boxed rule above is the mitigation.
+**Not in place yet:** a warning on `Replace`.
 
-`env:` needs the same gate as `exec:` and for a quieter reason. An imported
+`env:` is gated with `exec:` for a quieter reason. An imported
 `secret_ref = "env:SOME_VAR"` pointed at a host the bundle also chose sends
 that variable's value to the attacker as the "credential" on first connect. No
 code runs, nothing looks wrong, and `validate_no_secrets` never sees it —
