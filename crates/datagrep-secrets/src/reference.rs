@@ -16,6 +16,14 @@ impl SecretRef {
         matches!(self, SecretRef::Keychain { .. })
     }
 
+    /// The config field a `keychain:<service>:<profile>:<field>` ref was stored for.
+    pub fn field(&self) -> Option<&str> {
+        match self {
+            SecretRef::Keychain { account, .. } => account.rsplit_once(':').map(|(_, f)| f),
+            _ => None,
+        }
+    }
+
     pub fn scheme(&self) -> &'static str {
         match self {
             SecretRef::Keychain { .. } => "keychain",

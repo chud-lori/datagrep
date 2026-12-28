@@ -11,7 +11,10 @@ use crate::actor::{decode_rows, ActorCmd};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionOwnership {
-    Owned,
+    /// The cursor's own transaction; `commit` keeps what a writable statement did.
+    Owned {
+        commit: bool,
+    },
     Borrowed,
 }
 
@@ -45,13 +48,21 @@ impl PgCursor {
         }
     }
 
-    async fn release_session(&mut self) {
+    async fn release_session(&mut self) -> Result<(), DbError> {
         if self.released {
-            return;
+            return Ok(());
         }
         self.released = true;
         match self.ownership {
-            SessionOwnership::Owned => {
+            SessionOwnership::Owned { commit: true } => {
+                let (reply_tx, reply_rx) = oneshot::channel();
+                self.cmd_tx
+                    .send(ActorCmd::Commit { reply: reply_tx })
+                    .await
+                    .map_err(|_| DbError::Closed)?;
+                reply_rx.await.map_err(|_| DbError::Closed)?
+            }
+            SessionOwnership::Owned { commit: false } => {
                 let (reply_tx, reply_rx) = oneshot::channel();
                 if self
                     .cmd_tx
@@ -61,6 +72,7 @@ impl PgCursor {
                 {
                     let _ = reply_rx.await;
                 }
+                Ok(())
             }
             SessionOwnership::Borrowed => {
                 let _ = self
@@ -69,6 +81,7 @@ impl PgCursor {
                         portal_id: self.portal_id,
                     })
                     .await;
+                Ok(())
             }
         }
     }
@@ -102,7 +115,7 @@ impl Cursor for PgCursor {
 
         if rows.is_empty() {
             self.exhausted = true;
-            self.release_session().await;
+            self.release_session().await?;
             return Ok(None);
         }
         if rows.len() < max_rows as usize {
@@ -118,7 +131,7 @@ impl Cursor for PgCursor {
         self.stats.batches += 1;
 
         if self.exhausted {
-            self.release_session().await;
+            self.release_session().await?;
         }
 
         Ok(Some(Batch {
@@ -142,8 +155,7 @@ impl Cursor for PgCursor {
             return Ok(());
         }
         self.closed = true;
-        self.release_session().await;
-        Ok(())
+        self.release_session().await
     }
 }
 
