@@ -237,7 +237,8 @@ FFI entry point contains panics behind `catch_unwind`.
 >   untrusted networks. PostgreSQL verifies the server certificate and host name
 >   for `sslmode=require` and stricter; add `sslrootcert=<file>` for a private CA.
 > - **An imported profile bundle can carry `exec:` secret references**, which run
->   on first connect. Read a bundle before importing it.
+>   on first connect. Import refuses them unless you pass `--trust-secret-refs`,
+>   so read a bundle before passing it.
 
 The full threat model, the open gaps, and how to report a vulnerability
 privately: [SECURITY.md](SECURITY.md).

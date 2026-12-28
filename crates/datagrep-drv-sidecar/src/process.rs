@@ -287,6 +287,17 @@ impl Process {
         self.shared.kill.notify_one();
     }
 
+    // A kill the user asked for, such as a cancel the sidecar ignored, is not a crash.
+    pub(crate) fn stop(&self) {
+        let _ = self.shared.ending.compare_exchange(
+            RUNNING,
+            RELEASED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        self.shared.kill.notify_one();
+    }
+
     pub(crate) async fn call(&self, conn: Option<u64>, method: &str, params: Json) -> Reply {
         let (id, rx) = {
             let mut state = lock(&self.shared.state);

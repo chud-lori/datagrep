@@ -158,6 +158,7 @@ pub async fn import(
     file: &Path,
     merge: bool,
     replace: bool,
+    trust_secret_refs: bool,
 ) -> Result<(), CliError> {
     if merge && replace {
         return Err(CliError::usage("pass only one of --merge or --replace"));
@@ -169,7 +170,10 @@ pub async fn import(
     };
     let toml = std::fs::read_to_string(file)
         .map_err(|e| CliError::usage(format!("could not read {}: {e}", file.display())))?;
-    let summary = ctx.store.import_profiles(toml, strategy).await?;
+    let summary = ctx
+        .store
+        .import_profiles(toml, strategy, trust_secret_refs)
+        .await?;
     println!(
         "imported: {} profile(s), {} folder(s), {} tunnel(s){}",
         summary.profiles_upserted,
@@ -319,7 +323,7 @@ mod tests {
         export(&ctx, Some(&path)).await.unwrap();
 
         let ctx2 = crate::context::test_ctx();
-        import(&ctx2, &path, false, false).await.unwrap();
+        import(&ctx2, &path, false, false, false).await.unwrap();
         assert!(ctx2.find_profile("roundtrip").await.is_ok());
     }
 
@@ -441,7 +445,12 @@ mod tests {
             .with_ansi(false)
             .finish();
 
-        let errors = tracing::subscriber::with_default(subscriber, || {
+        // Global, not scoped: a callsite another test thread registers first is cached against that thread's subscriber.
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("no other test installs a subscriber");
+        // Callsites registered while the global was being installed cached the old no-op subscriber.
+        tracing::callsite::rebuild_interest_cache();
+        let errors = {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -465,7 +474,7 @@ mod tests {
                 }
                 errors
             })
-        });
+        };
 
         let text = log.text();
         assert!(
