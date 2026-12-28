@@ -163,8 +163,8 @@ Editors belong to a connection: each one keeps its own tabs, and closing a tab
 with unsaved SQL asks first. Quitting never does, because the session comes back
 exactly as you left it.
 
-⌘Y opens the query history, searchable, over the same store the CLI's `history`
-command reads. The grid has a row-number gutter, and a result that stops at the
+⌘Y opens the query history, searchable. The app keeps it in its own folder, apart
+from the history the CLI's `history` command reads. The grid has a row-number gutter, and a result that stops at the
 500,000-row cap says "stopped at the 500,000-row limit — result incomplete"
 rather than showing a count that looks final.
 
@@ -196,6 +196,11 @@ most clients collapse into one blank cell.
 Commands: `query`, `export`, `profiles`, `catalog`, `history`, `doctor`.
 A password in a connection URL is moved to the OS keychain on import; profiles
 store only a reference to it.
+
+On macOS the CLI opens the app's connections when it has no store of its own in
+`~/.config/datagrep`, so a connection saved in the app works from the terminal
+and one added with `datagrep profiles add` shows up in the app. `datagrep doctor`
+prints which store is in use.
 
 ## Block directives
 
