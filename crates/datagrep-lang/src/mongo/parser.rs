@@ -510,10 +510,8 @@ impl<'s> Parser<'s> {
                             out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
                             self.pos += 4;
                         }
-                        Some(other) => {
-                            out.push(other as char);
-                            self.pos += 1;
-                        }
+                        // An unknown escape stands for the character itself, which the next pass reads whole.
+                        Some(_) => {}
                         None => {
                             return Err(MongoError::UnexpectedEof {
                                 at: self.pos,
@@ -636,6 +634,15 @@ mod tests {
     fn get_collection_for_special_names() {
         let c = chain(r#"db.getCollection("weird name").find({})"#);
         assert_eq!(c.collection, "weird name");
+    }
+
+    #[test]
+    fn an_escaped_non_ascii_character_is_kept_whole() {
+        let c = chain(r#"db.a.find({x: "\é!"})"#);
+        let Value::Document(doc) = &c.args[0] else {
+            panic!("expected a document");
+        };
+        assert_eq!(doc.get("x"), Some(&Value::Str(Arc::from("é!"))));
     }
 
     #[test]

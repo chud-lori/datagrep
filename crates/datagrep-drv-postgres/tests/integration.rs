@@ -1209,3 +1209,120 @@ async fn a_hostile_name_survives_a_structured_drop() {
         .await
         .expect("clean up");
 }
+
+// Needs a TLS-enabled server whose certificate chains to DATAGREP_TEST_PG_TLS_CA and names DATAGREP_TEST_PG_HOST.
+#[tokio::test]
+#[ignore]
+async fn tls_connects_with_the_given_ca_and_refuses_without_it() {
+    let ca = std::env::var("DATAGREP_TEST_PG_TLS_CA").expect("set DATAGREP_TEST_PG_TLS_CA");
+    let config = |ca: Option<&str>| {
+        let mut values = BTreeMap::new();
+        values.insert(
+            "host".to_string(),
+            ConfigValue::Str(env_or("DATAGREP_TEST_PG_HOST", "localhost")),
+        );
+        values.insert(
+            "port".to_string(),
+            ConfigValue::Num(env_or("DATAGREP_TEST_PG_PORT", "5432").parse().unwrap()),
+        );
+        values.insert(
+            "user".to_string(),
+            ConfigValue::Str(env_or("DATAGREP_TEST_PG_USER", "postgres")),
+        );
+        values.insert(
+            "database".to_string(),
+            ConfigValue::Str(env_or("DATAGREP_TEST_PG_DB", "postgres")),
+        );
+        values.insert("tls".to_string(), ConfigValue::Str("require".to_string()));
+        if let Some(ca) = ca {
+            values.insert("tls_ca".to_string(), ConfigValue::Str(ca.to_string()));
+        }
+        ResolvedConfig::without_secrets(ConnectionConfig {
+            driver: Arc::from("postgres"),
+            values,
+        })
+    };
+    let driver = PostgresDriver::new();
+
+    let conn = driver
+        .connect(&config(Some(&ca)), ConnectCtx::default())
+        .await
+        .expect("TLS connect with the CA");
+    let mut cursor = conn
+        .execute(Request::native(
+            "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+        ))
+        .await
+        .expect("execute");
+    let batch = cursor
+        .next_batch(FetchHint::default())
+        .await
+        .expect("batch")
+        .expect("a row");
+    let datagrep_api::driver::Payload::Rows(rows) = batch.payload else {
+        panic!("expected rows")
+    };
+    assert_eq!(rows[0][0], Value::Bool(true));
+
+    let err = driver
+        .connect(&config(None), ConnectCtx::default())
+        .await
+        .err()
+        .expect("a self-signed server must fail against the bundled roots");
+    assert!(err.to_string().contains("certificate"), "{err}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_writable_connection_keeps_a_write_that_returns_rows() {
+    let conn = connect().await;
+    conn.execute(Request::native(
+        "DROP TABLE IF EXISTS datagrep_returning_test",
+    ))
+    .await
+    .ok();
+    conn.execute(Request::native(
+        "CREATE TABLE datagrep_returning_test (id int)",
+    ))
+    .await
+    .expect("create");
+
+    let mut cursor = conn
+        .execute(Request::native(
+            "INSERT INTO datagrep_returning_test VALUES (7) RETURNING id",
+        ))
+        .await
+        .expect("INSERT ... RETURNING on a writable connection");
+    let batch = cursor
+        .next_batch(FetchHint::default())
+        .await
+        .expect("batch")
+        .expect("the returned row");
+    let datagrep_api::driver::Payload::Rows(rows) = batch.payload else {
+        panic!("expected rows");
+    };
+    assert_eq!(rows[0][0], Value::I64(7));
+    while cursor
+        .next_batch(FetchHint::default())
+        .await
+        .expect("drain")
+        .is_some()
+    {}
+    cursor.close().await.expect("close");
+
+    let mut count = conn
+        .execute(Request::native(
+            "SELECT count(*) FROM datagrep_returning_test",
+        ))
+        .await
+        .expect("count");
+    let batch = count
+        .next_batch(FetchHint::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let datagrep_api::driver::Payload::Rows(rows) = batch.payload else {
+        panic!("expected rows");
+    };
+    assert_eq!(rows[0][0], Value::I64(1), "the INSERT was rolled back");
+}
