@@ -123,7 +123,8 @@ impl PgConnection {
         }
 
         drop(stmt);
-        let cmd_tx = actor::spawn(session.into_guard(), true, None);
+        let read_only = self.pool.read_only();
+        let cmd_tx = actor::spawn(session.into_guard(), read_only, None);
         let (reply_tx, reply_rx) = oneshot::channel();
         cmd_tx
             .send(ActorCmd::Execute {
@@ -148,7 +149,7 @@ impl PgConnection {
                 cmd_tx,
                 portal_id,
                 schema,
-                SessionOwnership::Owned,
+                SessionOwnership::Owned { commit: !read_only },
             ))),
         }
     }
