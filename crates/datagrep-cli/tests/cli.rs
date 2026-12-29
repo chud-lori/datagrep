@@ -465,3 +465,23 @@ fn history_search_finds_by_word() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stdout(&out).contains("WHERE id = 1"));
 }
+
+#[test]
+fn a_connection_saved_by_the_app_is_listed_by_the_cli() {
+    let sb = Sandbox::new();
+    assert!(sb
+        .run(&["profiles", "add", "from-app", ":memory:"])
+        .status
+        .success());
+    // The app keeps the same store under the name profiles.sqlite.
+    std::fs::rename(
+        sb.config_dir().join("profiles.db"),
+        sb.config_dir().join("profiles.sqlite"),
+    )
+    .unwrap();
+
+    let out = sb.run(&["profiles", "list"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("from-app"), "{}", stdout(&out));
+    assert!(!sb.config_dir().join("profiles.db").exists());
+}

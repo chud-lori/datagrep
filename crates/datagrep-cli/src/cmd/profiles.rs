@@ -32,7 +32,7 @@ pub async fn add(ctx: &Context, name: &str, url: &str) -> Result<(), CliError> {
     }
     let (driver_id, driver) = crate::drivers::driver_for_url(url).ok_or_else(|| {
         CliError::usage(format!(
-            "could not tell which driver `{}` is for (expected postgres://... or sqlite://...)",
+            "could not tell which driver `{}` is for (see `datagrep doctor` for the engines this build opens)",
             datagrep_api::config::redact_url(url)
         ))
     })?;
@@ -158,6 +158,7 @@ pub async fn import(
     file: &Path,
     merge: bool,
     replace: bool,
+    trust_secret_refs: bool,
 ) -> Result<(), CliError> {
     if merge && replace {
         return Err(CliError::usage("pass only one of --merge or --replace"));
@@ -169,7 +170,10 @@ pub async fn import(
     };
     let toml = std::fs::read_to_string(file)
         .map_err(|e| CliError::usage(format!("could not read {}: {e}", file.display())))?;
-    let summary = ctx.store.import_profiles(toml, strategy).await?;
+    let summary = ctx
+        .store
+        .import_profiles(toml, strategy, trust_secret_refs)
+        .await?;
     println!(
         "imported: {} profile(s), {} folder(s), {} tunnel(s){}",
         summary.profiles_upserted,
@@ -266,8 +270,22 @@ mod tests {
     #[tokio::test]
     async fn add_rejects_an_unrecognized_url() {
         let ctx = crate::context::test_ctx();
-        let err = add(&ctx, "bad", "mongodb://h/db").await.unwrap_err();
+        let err = add(&ctx, "bad", "gopher://h/db").await.unwrap_err();
         assert_eq!(err.kind, crate::exit::ExitKind::UsageError);
+    }
+
+    #[tokio::test]
+    async fn add_accepts_mysql_mongodb_redis_and_elasticsearch_urls() {
+        let ctx = crate::context::test_ctx();
+        for (name, url, driver) in [
+            ("my", "mysql://u@localhost:3306/app", "mysql"),
+            ("mongo", "mongodb://localhost:27017/app", "mongodb"),
+            ("cache", "redis://localhost:6379", "redis"),
+            ("search", "http://localhost:9200", "elasticsearch"),
+        ] {
+            add(&ctx, name, url).await.unwrap();
+            assert_eq!(ctx.find_profile(name).await.unwrap().driver_id, driver);
+        }
     }
 
     #[tokio::test]
@@ -319,7 +337,7 @@ mod tests {
         export(&ctx, Some(&path)).await.unwrap();
 
         let ctx2 = crate::context::test_ctx();
-        import(&ctx2, &path, false, false).await.unwrap();
+        import(&ctx2, &path, false, false, false).await.unwrap();
         assert!(ctx2.find_profile("roundtrip").await.is_ok());
     }
 
@@ -441,7 +459,12 @@ mod tests {
             .with_ansi(false)
             .finish();
 
-        let errors = tracing::subscriber::with_default(subscriber, || {
+        // Global, not scoped: a callsite another test thread registers first is cached against that thread's subscriber.
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("no other test installs a subscriber");
+        // Callsites registered while the global was being installed cached the old no-op subscriber.
+        tracing::callsite::rebuild_interest_cache();
+        let errors = {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -465,7 +488,7 @@ mod tests {
                 }
                 errors
             })
-        });
+        };
 
         let text = log.text();
         assert!(

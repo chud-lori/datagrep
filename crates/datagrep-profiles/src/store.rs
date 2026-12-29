@@ -340,10 +340,11 @@ impl Store {
         &self,
         toml: String,
         strategy: ImportStrategy,
+        trust_secret_refs: bool,
     ) -> Result<ImportSummary, ProfilesError> {
         self.run(move |db| {
             let bundle = ExportBundle::from_toml(&toml)?;
-            crate::export::apply_import(&mut db.conn, bundle, strategy)
+            crate::export::apply_import(&mut db.conn, bundle, strategy, trust_secret_refs)
         })
         .await
     }

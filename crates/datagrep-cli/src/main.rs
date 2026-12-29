@@ -93,7 +93,8 @@ async fn run_command(ctx: &Context, command: Command) -> Result<(), CliError> {
                 file,
                 merge,
                 replace,
-            } => cmd::profiles::import(ctx, &file, merge, replace).await,
+                trust_secret_refs,
+            } => cmd::profiles::import(ctx, &file, merge, replace, trust_secret_refs).await,
         },
         Command::Catalog(args) => cmd::catalog::run(ctx, &args).await,
         Command::History { command } => match command {

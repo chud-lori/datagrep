@@ -896,7 +896,11 @@ dependencies = [
  "clap",
  "datagrep-api",
  "datagrep-core",
+ "datagrep-drv-elasticsearch",
+ "datagrep-drv-mongo",
+ "datagrep-drv-mysql",
  "datagrep-drv-postgres",
+ "datagrep-drv-redis",
  "datagrep-drv-sidecar",
  "datagrep-drv-sqlite",
  "datagrep-lang",
@@ -974,6 +978,7 @@ dependencies = [
  "datagrep-lang",
  "futures-util",
  "mysql_async",
+ "percent-encoding",
  "thiserror",
  "tokio",
  "tracing",
@@ -988,12 +993,16 @@ dependencies = [
  "datagrep-api",
  "datagrep-lang",
  "futures-util",
+ "percent-encoding",
+ "rustls",
  "serde_json",
  "thiserror",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -2529,13 +2538,16 @@ dependencies = [
  "mysql_common",
  "percent-encoding",
  "rand 0.10.2",
+ "rustls",
  "serde",
  "socket2",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "twox-hash",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]
