@@ -14,7 +14,7 @@ tell us when we got it wrong.
 That is the only supported channel. It gives you a private thread with the
 maintainer, a place to attach a proof of concept, and a CVE request if one is
 warranted. Please do not open a public issue, and please do not post details in
-a pull request or a discussion thread — including a PR that fixes it, since the
+a pull request or a discussion thread. That includes a PR that fixes it, since the
 diff is the disclosure.
 
 If private reporting is unavailable to you for some reason, open a public issue
@@ -30,7 +30,7 @@ actually be kept, rather than the ones that read best:
 | Stage | Target |
 | --- | --- |
 | Acknowledgement that a human has read your report | 3 business days |
-| Initial assessment — is it reproducible, how bad, is it in scope | 10 calendar days |
+| Initial assessment: is it reproducible, how bad, is it in scope | 10 calendar days |
 | Fix released, or a public advisory with a workaround | 90 days from report |
 
 If 7 days pass with no acknowledgement, assume the notification was missed
@@ -52,8 +52,8 @@ The point of this section is to make a real review possible: to state which
 inputs are assumed hostile, so that a finding can be argued against a written
 boundary instead of against someone's intuition.
 
-Three inputs are treated as fully attacker-controlled. Everything else — your
-own filesystem, your keychain, the code you built — is treated as trusted, and
+Three inputs are treated as fully attacker-controlled. Everything else (your
+own filesystem, your keychain, the code you built) is treated as trusted, and
 the "out of scope" section at the end says why.
 
 ### 1. A hostile database server
@@ -76,8 +76,8 @@ those values across the C ABI into the Swift UI.
 - Every FFI entry point wraps its body in `catch_unwind`
   (`crates/datagrep-ffi/src/ffi_util.rs`). A Rust panic unwinding across the C
   ABI is undefined behaviour, so this is load-bearing, not defensive style.
-- One TLS stack, where there is one at all. The drivers that speak TLS —
-  PostgreSQL, Elasticsearch and MongoDB — use rustls + ring, and `deny.toml` bans
+- One TLS stack, where there is one at all. The drivers that speak TLS
+  (PostgreSQL, Elasticsearch and MongoDB) use rustls + ring, and `deny.toml` bans
   `native-tls`/`openssl`/`openssl-sys` so a transitive default feature cannot
   quietly add a second stack with different defaults.
 - The ClickHouse engine runs out of process, in a Go sidecar, and its TLS is
@@ -179,8 +179,8 @@ once TLS is asked for. SCRAM channel binding is not implemented.
 ### 2. A hostile connection URL
 
 **The attacker controls:** scheme, host, port, path, userinfo, and every query
-parameter. This input arrives by paste far more often than by attack — from a
-chat message, a wiki page, a colleague, a shared profile bundle — which is
+parameter. This input arrives by paste far more often than by attack (from a
+chat message, a wiki page, a colleague, a shared profile bundle), which is
 exactly why it is in the model. A connection URL is executable configuration
 that most people skim.
 
@@ -191,7 +191,7 @@ talking to in the first place.
 **The concerns, specifically:**
 
 - **Credential handover.** The URL names the host. Connect to the attacker's
-  host with your real credentials and you have sent them your credentials —
+  host with your real credentials and you have sent them your credentials,
   no memory-safety bug required. This is the highest-likelihood item in this
   entire document.
 - **Silent TLS downgrade.** `sslmode=disable`, `tls=false` and their per-driver
@@ -202,7 +202,7 @@ talking to in the first place.
 
 **What is in place:** profiles reject secret-shaped configuration keys
 (`validate_no_secrets`), so credentials pulled out of a URL cannot be silently
-persisted into the profile store as an ordinary field — secrets are reachable
+persisted into the profile store as an ordinary field. Secrets are reachable
 only through a `secret_ref`.
 
 **What is not in place yet:** nothing warns you that a URL you pasted turns TLS
@@ -212,12 +212,12 @@ query string specifically.
 ### 3. A hostile profile import
 
 `datagrep profiles export` produces plain TOML that is deliberately safe to
-commit to git — `Folder`, `Profile` and `Tunnel` have no field capable of
+commit to git: `Folder`, `Profile` and `Tunnel` have no field capable of
 holding a secret, so exports are secret-free structurally rather than by a
 filter someone has to remember to run. That property is about *export*. Import
 is the dangerous direction, and it is the sharpest edge in this document.
 
-**The attacker controls:** the entire TOML document — every profile, every
+**The attacker controls:** the entire TOML document: every profile, every
 tunnel definition, and every `secret_ref` string.
 
 > **A profile bundle is executable. Treat one exactly as you would treat a
@@ -226,8 +226,8 @@ tunnel definition, and every `secret_ref` string.
 > A profile's secret can be declared as `exec:<command line>`, which the
 > resolver runs through `/bin/sh -c` and reads trimmed stdout from
 > (`crates/datagrep-secrets/src/resolver.rs`). This is a real and useful
-> feature — it is how `op read …` and `aws rds generate-db-auth-token …` work
-> — but it means an imported profile carrying an `exec:` reference runs the
+> feature (it is how `op read …` and `aws rds generate-db-auth-token …` work),
+> but it means an imported profile carrying an `exec:` reference runs the
 > importer's chosen command, as you, with your environment, the first time
 > that profile is connected. `datagrep profiles import` therefore refuses a
 > bundle with any `exec:` or `env:` reference and names the profile, unless
@@ -244,7 +244,7 @@ Two further properties of import worth knowing:
   Host-key trust is TOFU (`~/.datagrep/known_hosts`), so the first connection
   to that host is the trust decision. The store is built so that a dropped
   prompt counts as *reject* rather than silent acceptance, and a store with no
-  listener fails closed — but a user who clicks through the prompt has pinned
+  listener fails closed, but a user who clicks through the prompt has pinned
   the attacker's key.
 
 **Not in place yet:** a warning on `Replace`.
@@ -252,13 +252,13 @@ Two further properties of import worth knowing:
 `env:` is gated with `exec:` for a quieter reason. An imported
 `secret_ref = "env:SOME_VAR"` pointed at a host the bundle also chose sends
 that variable's value to the attacker as the "credential" on first connect. No
-code runs, nothing looks wrong, and `validate_no_secrets` never sees it —
+code runs, nothing looks wrong, and `validate_no_secrets` never sees it,
 because it inspects config *keys* and never `secret_ref` at all.
 
 ### Supply chain
 
 Dependencies are the fourth untrusted input, and the one that changes without
-anyone touching the repo. `deny.toml` is the written policy —
+anyone touching the repo. `deny.toml` is the written policy:
 `cargo audit` and `cargo deny` run in the Tier-1 gate on every pull request and
 weekly against an unchanged tree, advisories fail the build whether or not a
 fix exists, only crates.io is an allowed source, and every accepted exception
@@ -273,7 +273,7 @@ them and saying otherwise would be dishonest:
 - **An attacker who already runs code as your user.** They can read your
   keychain, your profile store and your shell history through the OS, with or
   without datagrep. Local secret hygiene defends against accidental disclosure
-  — a password in a git-committed export, a credential in a log — not against
+  (a password in a git-committed export, a credential in a log), not against
   a local attacker.
 - **The security of the servers you connect to.** SQL injection in *your*
   queries against *your* database is your database's problem; datagrep sends

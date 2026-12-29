@@ -7,7 +7,7 @@
 **Every database in one native app. Free and open source.**
 
 Postgres, MySQL, SQLite, Redis, MongoDB, Elasticsearch and eight optional
-engines — SQL and documents as equals, not one bolted onto the other. A native macOS app and a CLI, both over
+engines, with SQL and documents as equals, not one bolted onto the other. A native macOS app and a CLI, both over
 one Rust engine. No Electron, no JVM. Native Linux apps (Qt6 and GTK4) over the
 same engine ship as a preview, see [Linux app](#linux-app-preview).
 
@@ -46,8 +46,8 @@ cost you a JVM and a gigabyte of disk; the lightweight ones tend to speak one
 database well and treat the rest as an afterthought.
 
 datagrep is a **24 MB native app** that cold-starts in about 250 ms, opens SQL
-and NoSQL connections side by side, and streams results instead of loading them
-— a million-row result never becomes a million resident rows. Both numbers are
+and NoSQL connections side by side, and streams results instead of loading them,
+so a million-row result never becomes a million resident rows. Both numbers are
 printed by the app itself (`MEASURE cold start` on stderr) and by `du -sh`, so
 you do not have to take them on trust.
 
@@ -91,7 +91,7 @@ install time.
 ### DMG
 
 Each [release](https://github.com/chud-lori/datagrep/releases) ships
-`datagrep-macos.dmg` — open it and drag `datagrep.app` onto the Applications
+`datagrep-macos.dmg`. Open it and drag `datagrep.app` onto the Applications
 shortcut. The app is built for Apple silicon only. On an Intel Mac, install the
 CLI with the script below or build the app from source.
 
@@ -99,7 +99,7 @@ CLI with the script below or build the app from source.
 > **First launch from the DMG shows a scary warning.** datagrep is not notarized
 > (there is no Apple Developer account behind it), so macOS says it "could not
 > verify datagrep is free of malware", and on recent versions the only obvious
-> button is *Move to Bin*. The app is fine — macOS simply cannot attribute it to
+> button is *Move to Bin*. The app is fine. macOS simply cannot attribute it to
 > a registered developer. Open it once via **System Settings → Privacy &
 > Security → Open Anyway**, or clear the download flag yourself:
 >
@@ -111,7 +111,7 @@ CLI with the script below or build the app from source.
 
 ### Script
 
-Installs the CLI. Add `--app` and you get **both** the CLI and the app — the
+Installs the CLI. Add `--app` and you get **both** the CLI and the app: the
 app is added, not swapped in. Nothing a browser downloaded, so nothing is
 quarantined and the warning above never appears.
 
@@ -120,7 +120,7 @@ quarantined and the warning above never appears.
 ▶ curl -fsSL https://raw.githubusercontent.com/chud-lori/datagrep/main/install.sh | bash -s -- --app
 ```
 
-The app checks for a newer release once per launch and only notifies you — it
+The app checks for a newer release once per launch and only notifies you. It
 never downloads or installs anything on its own, and the check can be turned off.
 
 ### Linux app (preview)
@@ -150,7 +150,7 @@ The first removes the CLI from `~/.local/bin`; the second removes
 `rm -rf /Applications/datagrep.app`.
 
 > [!NOTE]
-> Uninstalling deliberately leaves your data alone — connections, query history
+> Uninstalling deliberately leaves your data alone: connections, query history
 > and saved editors survive a reinstall. To remove those too:
 >
 > ```
@@ -171,7 +171,7 @@ The first removes the CLI from `~/.local/bin`; the second removes
 ```
 
 > [!TIP]
-> No Xcode required — Command Line Tools are enough, because the app builds with
+> No Xcode required. Command Line Tools are enough, because the app builds with
 > Swift Package Manager rather than `xcodebuild`.
 
 ## In the app
@@ -179,13 +179,13 @@ The first removes the CLI from `~/.local/bin`; the second removes
 Connections are editable, and any of them can be marked read-only. The badge
 says how real that promise is: *enforced by the server* only when the engine
 itself refuses writes, *blocked by datagrep only* when the guard is our
-client-side classifier — it never claims more protection than exists. Give a
+client-side classifier. It never claims more protection than exists. Give a
 connection a colour and it tints the window, the sidebar and the titlebar;
 datagrep does not decide what your colours mean.
 
 Click a table and the schema pane shows its columns with types, nullability and
 primary keys, its indexes, and row/size estimates. For MongoDB the fields are
-inferred from a sample, and the pane says so — a field missing from the sample
+inferred from a sample, and the pane says so: a field missing from the sample
 may still exist in the collection.
 
 Editors belong to a connection: each one keeps its own tabs, and closing a tab
@@ -194,7 +194,7 @@ exactly as you left it.
 
 ⌘Y opens the query history, searchable. The app keeps it in its own folder, apart
 from the history the CLI's `history` command reads. The grid has a row-number gutter, and a result that stops at the
-500,000-row cap says "stopped at the 500,000-row limit — result incomplete"
+500,000-row cap says "stopped at 500,000-row limit, result incomplete"
 rather than showing a count that looks final.
 
 Cells are editable in the grid on all six built-in engines. Edits are staged,
@@ -243,7 +243,7 @@ $ datagrep query --profile reports -f report.sql --format json | jq '.[].email'
 ```
 
 `NULL` (row 1) renders differently from an empty string (row 2), and differently
-again from a field that is *absent* from a document — three distinct facts that
+again from a field that is *absent* from a document. Those are three distinct facts that
 most clients collapse into one blank cell.
 
 Commands: `query`, `export`, `profiles`, `catalog`, `history`, `doctor`,
@@ -271,7 +271,7 @@ SELECT * FROM events;
 ## How it stays small
 
 Results stream. The driver, a bounded channel, and the result store form a
-pipeline where nothing runs more than two chunks ahead — so when the UI stops
+pipeline where nothing runs more than two chunks ahead, so when the UI stops
 consuming, the driver stops reading its socket, the TCP window closes, and the
 server stops producing.
 
@@ -318,13 +318,13 @@ crates/
   datagrep-tunnel/     SSH tunnels (in-process, no listening port)
 ui/macos/              the macOS app
 fixtures/              seeded benchmark datasets
-notes/                 engineering notes — testing, UX study, reports
+notes/                 engineering notes: testing, UX study, reports
                        (docs/ is left free for the GitHub Pages site)
 ```
 
 Rules that keep it honest: drivers never see Arrow or the UI, `datagrep-core`
 never names a concrete driver, and `if driver_id == …` above `datagrep-api` is
-banned — any such branch means a missing capability flag.
+banned. Any such branch means a missing capability flag.
 
 ## Contributing
 
@@ -334,7 +334,7 @@ banned — any such branch means a missing capability flag.
 ▶ cargo test --workspace # everything that needs no live server
 ```
 
-`ci/gates.sh` is the contract — if it passes locally it passes in CI, because it
+`ci/gates.sh` is the contract: if it passes locally it passes in CI, because it
 is the same script. The live-engine suites are described in
 [`notes/testing.md`](notes/testing.md).
 

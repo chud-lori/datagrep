@@ -1,4 +1,4 @@
-# datagrep — Linux UI (GTK4 / libadwaita)
+# datagrep: Linux UI (GTK4 / libadwaita)
 
 A native GNOME front-end, peer of `ui/macos` (Swift/AppKit) and `ui/linux`
 (Qt6/C++). All three are thin clients over the same Rust engine and **hold no
@@ -12,7 +12,7 @@ core, which runs on its own tokio runtime thread.
 
 ```
 ui/gtk4/
-  Cargo.toml                # its own workspace — see "Build integration"
+  Cargo.toml                # its own workspace (see "Build integration")
   src/
     main.rs                 # the binary; ui::run() is the whole of it
     sql.rs                  # Derived: base statement + the ORDER BY / WHERE headers added
@@ -23,7 +23,7 @@ ui/gtk4/
       profile.rs            # decoded datagrep_profiles_list_json
       catalog.rs            # decoded datagrep_catalog_children_json, enumeration included
       detail.rs             # decoded datagrep_catalog_describe_json: columns, indexes, stats
-      format.rs             # counts, bytes, durations, day titles — one spelling each
+      format.rs             # counts, bytes, durations, day titles: one spelling each
       history.rs            # the query-history store: JSONL day files, retention, dedupe
       row.rs                # the GListModel item: an index, nothing else
       result.rs             # ResultModel: GListModel over the windowed row API  <- core
@@ -55,36 +55,36 @@ so nothing above it could be right until it was.
 The editor and the inspector mount into `Window::editor_slot()` and
 `Window::utility_slot()`. Both are `AdwBin`s that take no space until something
 is put in them, so a slot nobody has filled yet is invisible rather than an
-empty rectangle. Every statement — typed, replayed, or re-issued by a header
-click — goes through `Window::run`, which is what keeps the derived clauses from
+empty rectangle. Every statement (typed, replayed, or re-issued by a header
+click) goes through `Window::run`, which is what keeps the derived clauses from
 being bypassed by where the SQL came from.
 
 ## The three decisions
 
 ### 1. Rust (`gtk4-rs`), calling the engine through the C ABI
 
-Language was never the fork — the seam was. This crate depends on `datagrep-ffi`
+Language was never the fork. The seam was. This crate depends on `datagrep-ffi`
 and calls its `#[no_mangle] pub extern "C"` entry points as ordinary Rust
 functions. Same ABI, same semantics as Swift and Qt see; what disappears is the
 *transcription* of it. There is no header to keep in step, no `bindgen`, and no
 stub to reimplement (`ui/macos/Sources/CDatagrepStub/DatagrepStub.c` is 823
 lines of one). Signatures are checked by the compiler, so the drift that already
-happened once — `ui/macos/Sources/CDatagrepFFI/include/datagrep.h` is still
+happened once (`ui/macos/Sources/CDatagrepFFI/include/datagrep.h` is still
 missing `datagrep_profiles_add_json`, `datagrep_profiles_update` and
-`datagrep_profiles_get_json` — cannot happen here.
+`datagrep_profiles_get_json`) cannot happen here.
 
 Linking `datagrep-core` directly instead was rejected. The ABI is what keeps the
 engine frontend-agnostic and independently testable, and its cost is smaller
 than it looks: the hot path (`datagrep_query_rows` + `datagrep_rows_cell`) is
 already raw pointers into an arena, not JSON. JSON is paid on status ticks,
-catalog expansions and profile edits — cold paths — so bypassing the ABI would
+catalog expansions and profile edits, which are cold paths, so bypassing the ABI would
 buy no measurable speed while making this the one front-end that can reach into
 engine internals.
 
 Rust also buys something C could not: `RowWindow::cell` returns a `&'a str`
 borrowed from `&'a self`. The header's "borrowed, NOT null-terminated, never
 free it, never hold it past `datagrep_rows_free`" becomes a borrow the compiler
-enforces — and a genuinely zero-copy read, where the C++ wrapper has to return a
+enforces, and a genuinely zero-copy read, where the C++ wrapper has to return a
 `std::string` copy because it cannot express the lifetime.
 
 ### 2. Build integration: its own Cargo workspace, no CMake and no meson
@@ -92,7 +92,7 @@ enforces — and a genuinely zero-copy read, where the C++ wrapper has to return
 `ui/gtk4/Cargo.toml` declares an empty `[workspace]`, the same opt-out `xtask/`
 uses. It is not a member of the root workspace on purpose: `ci/gates.sh` runs
 `cargo clippy/test --workspace`, contributors run it on macOS, and there is no
-GTK4 there — a member crate would make the Tier-1 gate unrunnable on the primary
+GTK4 there. A member crate would make the Tier-1 gate unrunnable on the primary
 development machine.
 
 The cost of a second workspace is a second lockfile outside the Tier-1
@@ -102,25 +102,25 @@ allowlist, one banned-crate list and one accepted-advisory list for the whole
 product.
 
 CMake and meson both lose here. Cargo already builds the engine, resolves
-`gtk4-sys` through `pkg-config`, and is the only tool that has to run — adding a
+`gtk4-sys` through `pkg-config`, and is the only tool that has to run. Adding a
 second build system to drive a Rust binary would buy nothing.
 
 ### 3. Packaging: Flatpak, not AppImage
 
 Decided before any widget exists because it fixes the library floor.
 
-Ubuntu 22.04 — our glibc floor, forced by a real shipping bug — ships GTK 4.6
+Ubuntu 22.04 (our glibc floor, forced by a real shipping bug) ships GTK 4.6
 and libadwaita **1.1**. On that floor `AdwToolbarView`, `AdwNavigationSplitView`,
 `AdwOverlaySplitView`, `AdwBreakpoint`, `AdwSwitchRow` and `AdwSpinRow` (all
 1.4), `AdwDialog`/`AdwAlertDialog`/`AdwPreferencesDialog` (1.5) and
 `GtkInscription` (GTK 4.8, the widget that exists specifically for column-view
-cells at scale) are all missing. What is left is `AdwLeaflet` and `AdwFlap` —
+cells at scale) are all missing. What is left is `AdwLeaflet` and `AdwFlap`,
 both deprecated in 1.4. Pinning to the system floor means writing 2022's
 superseded idiom for a front-end whose entire reason to exist is looking native.
 
 Bundling a newer libadwaita in an AppImage drags a newer GTK4 with it (1.4+
 requires GTK > 4.6), plus `gsettings` schemas, an icon theme and the input
-modules — the awkwardness issue #36 already flags. A Flatpak on
+modules: the awkwardness issue #36 already flags. A Flatpak on
 `org.gnome.Platform//47` (libadwaita 1.6 / GTK 4.16) or `//48` (1.7 / 4.18)
 supplies all of it, compiles schemas into `/app/share/glib-2.0/schemas` as a
 normal part of the build, and brings the portals dark-mode and file dialogs want.
@@ -133,7 +133,7 @@ Sandbox permissions this will need, each explicit rather than inherited:
 `--talk-name=org.freedesktop.secrets` (the engine stores passwords in the
 Secret Service), `--share=network`, and `--filesystem=~/.ssh:ro` for tunnels.
 
-The API floor is **libadwaita 1.5 / GTK 4.12** — high enough for the window
+The API floor is **libadwaita 1.5 / GTK 4.12**: high enough for the window
 composition above, low enough to compile on a stock `ubuntu-24.04` runner
 (which ships libadwaita 1.5.0), which is what keeps CI feedback fast. The CI
 job asserts it with `pkg-config --atleast-version`, so the floor is a build
@@ -147,7 +147,7 @@ in 1.6. Raising the floor to what the CI runner already has costs nothing and
 avoids writing a deprecated idiom on day one. The Flatpak runtime is
 `org.gnome.Platform//50` (libadwaita 1.9), so shipping was never the constraint.
 The API floor is therefore **libadwaita 1.5 / GTK 4.12** (1.5 for
-`AdwDialog`, which the connection dialog is) — high enough for the
+`AdwDialog`, which the connection dialog is): high enough for the
 window composition above, low enough to compile on a stock `ubuntu-24.04`
 runner, which is what keeps CI feedback fast. The CI job asserts it with
 `pkg-config --atleast-version`, so the floor is a build failure rather than a
@@ -161,10 +161,10 @@ the window, so the inspector and the history live in one `AdwOverlaySplitView`
 sidebar with an `AdwViewSwitcher` over two `AdwViewStack` pages. It mounts into
 `Window::utility_slot()`, an `AdwBin` that takes no space until it is filled,
 and it starts closed: the header toggle opens it, and only one click ever opens
-it unasked — a `{n fields}` chip, which is an unambiguous request to see inside.
+it unasked: a `{n fields}` chip, which is an unambiguous request to see inside.
 
 **Inspector.** Schema detail comes from `datagrep_catalog_describe_json`, called
-by the tree on *selection* and cached per node — a failure is cached too, so
+by the tree on *selection* and cached per node. A failure is cached too, so
 re-selecting a broken object cannot loop on the engine. `columns: null` and
 `columns: []` are drawn as two different sentences ("not reported" and "none"),
 because the engine means two different things by them. Cell detail is
@@ -175,7 +175,7 @@ that blurred them would give it back.
 
 **History, and why the store is here at all.** The engine keeps a
 `query_history` table, and **no `datagrep_history_*` entry point exists in the C
-ABI** — verified against `crates/datagrep-ffi`. Every front-end therefore keeps
+ABI** (verified against `crates/datagrep-ffi`). Every front-end therefore keeps
 its own log, so the only thing that can make them one history is the file
 format. This store writes what `ui/linux/src/model/QueryHistory.cpp` and
 `ui/macos/Sources/DatagrepKit/QueryHistory.swift` write, byte for byte: one
@@ -190,7 +190,7 @@ Four behaviours are contracts, not preferences:
 
 - **History is not scoped to the current connection.** Connection is a filter
   the user may apply, never one applied for them.
-- **Retention is stated and editable** — "keeping the last 10,000 queries, up to
+- **Retention is stated and editable**: "keeping the last 10,000 queries, up to
   180 days" is on screen, and the dialog says where the files are.
 - **Failures are kept, with their error.** The query you want back is usually
   the one that broke. A run that never got a query handle is recorded too:
@@ -200,7 +200,7 @@ Four behaviours are contracts, not preferences:
 
 **Rerunning goes through `Window::run`**, the same path typed SQL takes. The
 panel emits `rerun-requested`; the pane selects the connection the entry names
-(and says so if it is gone), then calls `run` — it never builds a query itself,
+(and says so if it is gone), then calls `run`. It never builds a query itself,
 and it holds no `Core` handle to build one with. The confirm-writes prompt the
 Qt window puts in `executeStatement()` has no GTK counterpart yet; when it
 lands in `run`, a replay is behind it by construction rather than by anyone
@@ -211,9 +211,9 @@ never recorded as one that ran.
 ## A result belongs to the tab that ran it
 
 One `ResultModel` feeds the grid, so the question is which tab's result it is
-holding. Switching tabs parks the visible one under its own id — the query
+holding. Switching tabs parks the visible one under its own id (the query
 handle, the pager, the columns it was read under, the derived clauses, the sort
-arrow and everything staged over it — and restores that tab's, if this
+arrow and everything staged over it) and restores that tab's, if this
 connection is the one that produced it. A tab that never ran shows "no result
 in this tab yet"; a connection switch takes a foreign result off screen rather
 than letting it read as the new connection's; closing a tab frees its handle.
@@ -227,9 +227,9 @@ run on, resolved by the same directive > binding > window precedence a run uses,
 so there is no second place where "which connection is this?" is decided.
 
 Clicking a table, view or collection opens its rows in a tab of its own through
-that same run path. The statement is `datagrep_browse_statement`'s — the
+that same run path. The statement is `datagrep_browse_statement`'s: the
 engine's language, the engine's quoting, the engine's refusals (a Redis key, a
-database this connection cannot reach) — never SQL synthesised here. A second
+database this connection cannot reach), never SQL synthesised here. A second
 click focuses the tab; the buffer is not marked dirty, so a browse tab nobody
 typed into closes without a prompt.
 
@@ -247,7 +247,7 @@ Editing is **staging, then one commit**. A double-click opens a popover on the
 cell itself; the value is coerced to the type the cell was **loaded** with (a
 text field stays text however numeric the typing looks), the row's identity and
 guard are read out of its envelope at that moment, and nothing is sent. The
-grid tints what is staged and keeps showing what was loaded — after a commit it
+grid tints what is staged and keeps showing what was loaded. After a commit it
 still does, and the bar says so, because the only thing that makes the grid
 current is running the statement again.
 
@@ -259,8 +259,8 @@ Six behaviours are contracts, not preferences:
   connection that reports `atomic_batch` it says the opposite, truthfully.
   Cancel is the default response.
 - **Not-attempted rows stay staged.** The report folds back into
-  `PendingEdits` **by position** — one report row per mutation, in order, on
-  both the serial and `_bulk` paths — and a report that does not line up
+  `PendingEdits` **by position** (one report row per mutation, in order, on
+  both the serial and `_bulk` paths), and a report that does not line up
   one-for-one folds nothing in and says so.
 - **A 409 offers rebase or discard-mine, never a retry.** `retry_on_conflict`
   is the clobber the guard exists to prevent. Rebase re-guards against the
@@ -275,7 +275,7 @@ Six behaviours are contracts, not preferences:
   the saved profile the statement resolved to rather than from the sidebar,
   which a bound tab makes a different connection; unknown reads as read-only;
   and it is re-read when Commit is pressed.
-- **Notices are shown, never swallowed** — including the `es.bulk.partial`
+- **Notices are shown, never swallowed**, including the `es.bulk.partial`
   warning that says the bulk path attempted every item rather than stopping at
   the first failure.
 
@@ -286,8 +286,8 @@ relying on the window outliving it the way the Qt front-end does.
 
 ## Streaming, and what the model exposes
 
-`GtkColumnView` has no `canFetchMore`/`fetchMore` pull — the scrollbar is sized
-straight from `n_items` — so every row the engine has loaded is exposed as soon
+`GtkColumnView` has no `canFetchMore`/`fetchMore` pull (the scrollbar is sized
+straight from `n_items`), so every row the engine has loaded is exposed as soon
 as it lands, rather than revealed in batches the way the Qt model does. Batching
 here would only make the scrollbar lie about how much result there is.
 
@@ -296,12 +296,12 @@ worker thread. A `bounded(1)` async channel is both the hop to the main context
 and the coalescing latch: while a tick is queued the channel is full, so
 `try_send` drops the extra exactly as Qt's `tickQueued_` atomic does.
 
-A schema delta appends columns on the right — it never moves or renames one, or
+A schema delta appends columns on the right. It never moves or renames one, or
 the grid would shuffle mid-scroll. Every resident window is dropped when it
 happens: the ABI indexes `row * cols + col` into a flat array, so asking a window
 fetched under the old column count for a new column returns *another row's cell*
 rather than an error. The model then raises `columns-changed`, which is what the
-grid rebuilds its header from — no diffing `column_count` on every status tick.
+grid rebuilds its header from, with no diffing `column_count` on every status tick.
 
 Cell text is read with `with_cell(row, col, |kind, text| …)`: the `&str` is
 borrowed from the window's arena for the duration of the closure, so a redraw
@@ -315,7 +315,7 @@ a panic waiting for a scroll position.
 ## The row-number gutter
 
 Both other front-ends guarantee by construction that row numbers cannot reach
-the clipboard — macOS with an `NSRulerView`, Qt with a vertical `QHeaderView`
+the clipboard: macOS with an `NSRulerView`, Qt with a vertical `QHeaderView`
 whose values are not `QModelIndex`es. The GTK4 equivalent, and why it holds:
 
 The gutter is a **separate `GtkListView`, outside the horizontally-scrolling
@@ -324,9 +324,9 @@ factory renders `GtkListItem::position() + 1` and reads no result data at all.
 
 1. **Excluded from copy by construction.** Nothing in `ResultModel` can produce
    a row number. The only row-addressed text it returns comes from
-   `with_cell(row, col)`, and `col` indexes the result's own columns — there is
-   no column index that yields the gutter. `row_text` — what Ctrl+C, Copy Row
-   and Copy Cell all serialise through — is built from those columns alone, so
+   `with_cell(row, col)`, and `col` indexes the result's own columns, and there is
+   no column index that yields the gutter. `row_text` (what Ctrl+C, Copy Row
+   and Copy Cell all serialise through) is built from those columns alone, so
    the number is not filtered out of the clipboard; it never had a route to it.
 2. **Pinned by construction.** It lives outside the horizontal scroller, so
    horizontal scrolling cannot move it. `GtkColumnView` has no frozen columns,
@@ -342,9 +342,9 @@ same positions, so one flyweight serves both.
 
 ## Sorting
 
-Header clicks emit SQL — a derived `ORDER BY` against the engine — and do not
-sort loaded rows. **No `GtkSorter` is ever attached to this model.** Each column does carry one —
-`GtkColumnView` will not make a header clickable without it — but it is a
+Header clicks emit SQL (a derived `ORDER BY` against the engine) and do not
+sort loaded rows. **No `GtkSorter` is ever attached to this model.** Each column does carry one,
+since `GtkColumnView` will not make a header clickable without it, but it is a
 `GtkCustomSorter` that answers `Equal` for every pair, and nothing consumes it:
 there is no `GtkSortListModel` anywhere. The click is intercepted through
 `GtkColumnViewSorter::changed`, turned into an `ORDER BY` in `sql.rs` and
@@ -362,14 +362,14 @@ cargo test --manifest-path ui/gtk4/Cargo.toml
 
 **CI is not the only compiler.** `brew install gtk4 libadwaita` puts GTK 4.22 and
 libadwaita 1.9 on the Mac the rest of the project is developed on, and `gtk4-rs`
-builds against them through `pkg-config` with nothing else configured — the whole
+builds against them through `pkg-config` with nothing else configured, and the whole
 front-end compiles, runs and renders there. That is a development convenience and
 not a supported target: the shipping route is the Flatpak, and the floor
 `linux-gtk4.yml` asserts is what a change has to hold to.
 
 The window is hard to look at through a screen-sharing session, so
 `examples/preview.rs` seeds a SQLite profile, runs a statement and renders the
-realised window straight to a PNG with `GtkWidgetPaintable` — no visible window
+realised window straight to a PNG with `GtkWidgetPaintable`. No visible window is
 needed, and the row-number alignment is a thing you can look at rather than
 reason about:
 
@@ -380,8 +380,8 @@ PREVIEW_DIR=/tmp/dg PREVIEW_PNG=/tmp/dg/window.png cargo run --example preview
 It runs three statements a second apart (one DDL, one that fails, one that
 streams 5,000 rows), clicks a cell, describes a table, and writes three PNGs:
 `window.png` with the inspector open, `window-history.png` with the history
-page and its detail strip, and `window-rerun.png` after driving `history.rerun`
-— where the entry reads `×2`, which is the replay having gone through the run
+page and its detail strip, and `window-rerun.png` after driving `history.rerun`,
+where the entry reads `×2`, which is the replay having gone through the run
 path rather than around it.
 
 `examples/tabs_preview.rs` drives the real `ui::mount` wiring instead of a
@@ -405,5 +405,5 @@ It seeds an eight-document index, stages two field edits and a delete, writes
 to one of those documents behind the app's back so the guard it staged is
 stale, commits, resolves the 409 by re-applying onto the current version, and
 commits again. Five PNGs: the tinted grid and its bar, the confirmation, the
-partial report, the conflict review, and the second report — which reads
+partial report, the conflict review, and the second report, which reads
 `written · now at _seq_no 11`, the version after the one the review showed.

@@ -1,4 +1,4 @@
-# datagrep — Linux packaging
+# datagrep: Linux packaging
 
 Packages the **already-built** Linux Qt UI (`ui/linux/build/datagrep`) into
 three formats:
@@ -58,7 +58,7 @@ the AppDir before linuxdeploy emits the single-file AppImage.
 
 Not everything is bundled: linuxdeploy keeps base-system libraries (glibc,
 libGL, …) off the AppImage per the community excludelist, and host *services*
-can never be bundled — see the Secret Service note below.
+can never be bundled (see the Secret Service note below).
 
 ## .deb and .rpm (system Qt)
 
@@ -69,7 +69,7 @@ packaging/build-packages.sh
 # -> dist/datagrep-<version>-1.x86_64.rpm
 ```
 
-The script stages an FHS tree —
+The script stages an FHS tree:
 
 ```
 usr/bin/datagrep                                    (stripped copy)
@@ -78,7 +78,7 @@ usr/share/icons/hicolor/256x256/apps/datagrep.png
 usr/share/icons/hicolor/scalable/apps/datagrep.svg
 ```
 
-— and runs fpm twice over it (`-s dir -t deb`, `-s dir -t rpm`) with per-target
+It then runs fpm twice over it (`-s dir -t deb`, `-s dir -t rpm`) with per-target
 runtime dependencies. Qt is **not** bundled in these packages; it comes from
 the distro.
 
@@ -89,18 +89,18 @@ the distro.
 | Qt6 Core/Gui/Widgets        | `libqt6core6`, `libqt6gui6`, `libqt6widgets6`      | `qt6-qtbase-gui`         |
 | D-Bus client lib (keyring)  | `libdbus-1-3`                                      | `dbus-libs`              |
 | zlib (flate2 in the Rust lib) | `zlib1g`                                         | `zlib`                   |
-| Secret Service provider     | `gnome-keyring \| kwalletd6` (**Recommends**)      | — (see note)             |
+| Secret Service provider     | `gnome-keyring \| kwalletd6` (**Recommends**)      | none (see note)          |
 
 On Ubuntu 24.04 the time_t64-renamed Qt packages (`libqt6core6t64`, …)
 `Provide` the unversioned names above, so the .deb installs on both pre- and
 post-t64 releases. glibc/libstdc++ are omitted as essential-on-any-desktop.
-The AppImage needs none of the Qt/zlib rows (bundled) — only the host D-Bus
+The AppImage needs none of the Qt/zlib rows (bundled), only the host D-Bus
 session and a Secret Service provider.
 
 ### Secret Service (keyring) note
 
 `datagrep-secrets` stores connection passwords via the `keyring` crate's
-**Secret Service** backend — D-Bus IPC to whatever implements
+**Secret Service** backend: D-Bus IPC to whatever implements
 `org.freedesktop.secrets` on the session bus (GNOME Keyring, KWallet,
 KeePassXC). That provider is a **host service**: no package format, AppImage
 included, can bundle it. Without one the app runs, but saving/resolving

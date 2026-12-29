@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>datagrep — every database in one native app</title>
+<title>datagrep: every database in one native app</title>
 <meta name="description" content="datagrep is a free, open-source database client for macOS: Postgres, MySQL, SQLite, Redis and MongoDB in one native app, with a Rust engine and a CLI. Results stream, memory stays flat. No Electron, no JVM.">
 <link rel="icon" type="image/svg+xml" href="appicon.svg">
 <link rel="stylesheet" href="style.css">
@@ -48,7 +48,7 @@
     <img class="hero-icon" src="appicon.svg" alt="" width="96" height="96">
     <h1>Every database in <em>one native app</em>. Free and open source.</h1>
     <p class="lede">
-      <strong>Postgres, MySQL, SQLite, Redis, MongoDB, Elasticsearch</strong> and eight optional engines — SQL and documents as equals,
+      <strong>Postgres, MySQL, SQLite, Redis, MongoDB, Elasticsearch</strong> and eight optional engines. SQL and documents as equals,
       not one bolted onto the other. A native macOS app and a CLI, both over one Rust engine.
       No Electron, no JVM.
     </p>
@@ -61,7 +61,7 @@
       <pre><code>git clone https://github.com/chud-lori/datagrep.git
 cd datagrep
 cargo build --release            <span class="c"># engine + CLI</span>
-cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcode needed</span></code></pre>
+cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app, no Xcode needed</span></code></pre>
     </div>
     <p class="hero-note">Rust toolchain + macOS Command Line Tools are the only prerequisites.</p>
   </div>
@@ -77,7 +77,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
       </div>
       <div class="stat">
         <div class="n">174&nbsp;MB</div>
-        <div class="d"><strong>peak memory</strong> streaming that same 1M-row result — flat, it does not grow with the dataset.</div>
+        <div class="d"><strong>peak memory</strong> streaming that same 1M-row result. It stays flat and does not grow with the dataset.</div>
       </div>
       <div class="stat">
         <div class="n">3–8&nbsp;ms</div>
@@ -85,7 +85,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
       </div>
       <div class="stat">
         <div class="n">7–29&nbsp;ms</div>
-        <div class="d"><strong>to connect</strong> to a schema with 100,000 relations — the catalog loads lazily, never crawled up front.</div>
+        <div class="d"><strong>to connect</strong> to a schema with 100,000 relations. The catalog loads lazily and is never crawled up front.</div>
       </div>
     </div>
     <p class="measured-note">
@@ -104,7 +104,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
     <h2>Like DataGrip, but free and light</h2>
     <p class="section-intro">
       Most database clients make you choose: a heavyweight IDE, an Electron app, or one tool per engine.
-      datagrep’s bet is different — one small native app where relational rows and documents are equals.
+      datagrep’s bet is different: one small native app where relational rows and documents are equals.
     </p>
     <div class="card-grid">
       <div class="card">
@@ -121,19 +121,19 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
       </div>
       <div class="card">
         <h3>Cancel actually cancels</h3>
-        <p>Measured at 3–8&nbsp;ms from cancel to a usable connection, with no orphaned server-side queries — verified in <code>pg_stat_activity</code>.</p>
+        <p>Measured at 3–8&nbsp;ms from cancel to a usable connection, with no orphaned server-side queries, verified in <code>pg_stat_activity</code>.</p>
       </div>
       <div class="card">
         <h3>Three kinds of blank</h3>
-        <p><code>NULL</code>, the empty string, and a field that is <em>absent</em> from a document are three different facts — and render as three visibly different things. <a href="#blanks">See below.</a></p>
+        <p><code>NULL</code>, the empty string, and a field that is <em>absent</em> from a document are three different facts, and render as three visibly different things. <a href="#blanks">See below.</a></p>
       </div>
       <div class="card">
         <h3>Free and open source</h3>
         <p>No tiers, no licence server, no account. It works offline, and the source is on <a href="https://github.com/chud-lori/datagrep">GitHub</a>.</p>
       </div>
       <div class="card">
-        <h3>Schema, not just names</h3>
-        <p>Click a table and the detail pane shows its columns with types, nullability and primary keys, its indexes, and row&#8202;/&#8202;size estimates. For MongoDB the fields are inferred from a sample — and the pane says so, because a field missing from the sample may still exist in the collection.</p>
+        <h3>Schema with types and indexes</h3>
+        <p>Click a table and the detail pane shows its columns with types, nullability and primary keys, its indexes, and row&#8202;/&#8202;size estimates. For MongoDB the fields are inferred from a sample, and the pane says so, because a field missing from the sample may still exist in the collection.</p>
       </div>
       <div class="card">
         <h3>Read-only that admits its limits</h3>
@@ -161,10 +161,10 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
     <p class="kicker">A trust surface, not cosmetics</p>
     <h2>NULL is not "" is not absent</h2>
     <p class="section-intro">
-      In a document store a field can be <em>missing entirely</em> — a third fact, distinct from
+      In a document store a field can be <em>missing entirely</em>: a third fact, distinct from
       <code>NULL</code> and from an empty string. Most clients collapse all three into one blank cell;
       our <a href="https://github.com/chud-lori/datagrep/blob/main/notes/ux-reference-study.md">competitor study</a>
-      found none that cleanly distinguishes all three, and several with shipped bugs here — an invisible
+      found none that cleanly distinguishes all three, and several with shipped bugs here: an invisible
       NULL label in dark mode, NULL exported as the literal string <code>"null"</code>.
       datagrep renders each one distinctly, in the grid and in the CLI.
     </p>
@@ -177,12 +177,12 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
           <tr>
             <td class="num">1</td><td>alice</td>
             <td><span class="pill pill-null">NULL</span></td>
-            <td class="meaning">The value is NULL — explicitly unknown.</td>
+            <td class="meaning">The value is NULL: explicitly unknown.</td>
           </tr>
           <tr>
             <td class="num">2</td><td>bob</td>
             <td><span class="pill pill-empty">""</span></td>
-            <td class="meaning">The value is an empty string — known, and empty.</td>
+            <td class="meaning">The value is an empty string: known, and empty.</td>
           </tr>
           <tr>
             <td class="num">3</td><td>carol</td>
@@ -207,7 +207,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
     <h2>How it stacks up</h2>
     <p class="section-intro">
       Every claim about a competitor below traces to a cited source in our
-      <a href="https://github.com/chud-lori/datagrep/blob/main/notes/ux-reference-study.md">UX reference study</a> —
+      <a href="https://github.com/chud-lori/datagrep/blob/main/notes/ux-reference-study.md">UX reference study</a>:
       GitHub issues, official docs, or the vendor’s own pages. Where the study found nothing, the cell says so.
       And where a competitor is ahead of us, the table says that too.
     </p>
@@ -229,7 +229,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
             <th scope="row">datagrep</th>
             <td>Free, open source. No tiers, no account.</td>
             <td>Native macOS + Rust engine</td>
-            <td>Both, as equals — Postgres, MySQL/MariaDB, SQLite, Redis, MongoDB, Elasticsearch, plus eight optional engines</td>
+            <td>Both, as equals: Postgres, MySQL/MariaDB, SQLite, Redis, MongoDB, Elasticsearch, plus eight optional engines</td>
             <td class="yes">Streams end-to-end; 174&nbsp;MB peak through a 1M-row result (measured)</td>
             <td class="yes">Three visually distinct states</td>
             <td class="yes">Both: staged cell edits and catalog-aware autocomplete</td>
@@ -241,7 +241,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
             <td>SQL-first, very broad engine list</td>
             <td>500-row pages; JetBrains publishes its own “high memory consumption” troubleshooting guide</td>
             <td>Not verified either way in the study</td>
-            <td class="yes">Both — its autocomplete is best-in-class (completes entire JOINs)</td>
+            <td class="yes">Both. Its autocomplete is best-in-class (completes entire JOINs)</td>
           </tr>
           <tr>
             <th scope="row">DBeaver</th>
@@ -274,7 +274,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
             <th scope="row">MongoDB Compass</th>
             <td>Free; MongoDB only</td>
             <td>Electron</td>
-            <td>MongoDB only — one more app to keep open</td>
+            <td>MongoDB only, one more app to keep open</td>
             <td>25 documents per page; documented freezes on 30&nbsp;MB+ collections</td>
             <td>Credit where due: its Schema tab shows an explicit “% undefined” for sparse fields</td>
             <td class="yes">Document editing</td>
@@ -283,9 +283,9 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
             <th scope="row">RedisInsight</th>
             <td>Free; Redis only</td>
             <td>Electron</td>
-            <td>Redis only — one more app to keep open</td>
-            <td>SCAN batches by design; maintainers decline “scan all” to avoid OOM (<a href="https://github.com/redis/RedisInsight/issues/526">#526</a>) — which validates datagrep’s prefix-scoped Redis browsing</td>
-            <td>—</td>
+            <td>Redis only, one more app to keep open</td>
+            <td>SCAN batches by design; maintainers decline “scan all” to avoid OOM (<a href="https://github.com/redis/RedisInsight/issues/526">#526</a>), which validates datagrep’s prefix-scoped Redis browsing</td>
+            <td>n/a</td>
             <td class="yes">Key editing</td>
           </tr>
         </tbody>
@@ -305,7 +305,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
   <div class="wrap">
     <p class="kicker">Engines</p>
     <h2>What connects today</h2>
-    <p class="section-intro">One driver crate per engine, behind a capability-based API — no engine ever gets special-cased above the driver seam.</p>
+    <p class="section-intro">One driver crate per engine, behind a capability-based API. No engine ever gets special-cased above the driver seam.</p>
     <table class="engines-table">
       <thead>
         <tr><th scope="col">Engine</th><th scope="col">Status</th></tr>
@@ -347,7 +347,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
     <h2>Download, or build from source</h2>
     <p class="section-intro">
       Each <a href="https://github.com/chud-lori/datagrep/releases">release</a> ships
-      <code>datagrep-macos.dmg</code> — open it and drag <code>datagrep.app</code> onto the Applications shortcut.
+      <code>datagrep-macos.dmg</code>. Open it and drag <code>datagrep.app</code> onto the Applications shortcut.
       The installer script does the same thing, and also installs the CLI:
     </p>
     <div class="step prose">
@@ -361,12 +361,12 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
         from source.
       </p>
       <p>
-        The app checks for a newer release once per launch and only tells you about it — it never downloads or
+        The app checks for a newer release once per launch and only tells you about it. It never downloads or
         installs anything behind your back, and you can turn the check off.
       </p>
       <p>
-        <strong>First launch from the DMG shows a warning.</strong> datagrep is not notarized — there is no Apple
-        Developer account behind it — so macOS says it “could not verify datagrep is free of malware”, and on recent
+        <strong>First launch from the DMG shows a warning.</strong> datagrep is not notarized (there is no Apple
+        Developer account behind it), so macOS says it “could not verify datagrep is free of malware”, and on recent
         versions the only obvious button is <em>Move to Bin</em>. The app is fine; macOS simply cannot attribute it to
         a registered developer. Open it once via
         <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, or clear the download flag yourself:
@@ -382,7 +382,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
     </div>
     <h3>Uninstall</h3>
     <p class="section-intro">
-      The same script removes what it installed — the CLI on its own, or the app as well with
+      The same script removes what it installed: the CLI on its own, or the app as well with
       <code>--app</code>.
     </p>
     <div class="term">
@@ -399,7 +399,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
 
     <h3>Build from source</h3>
     <p class="section-intro">
-      Two commands, two artifacts. The macOS app needs <strong>no Xcode</strong> — the Command Line Tools are enough,
+      Two commands, two artifacts. The macOS app needs <strong>no Xcode</strong>. The Command Line Tools are enough,
       because it builds with Swift Package Manager rather than <code>xcodebuild</code>.
     </p>
     <div class="step prose">
@@ -432,7 +432,7 @@ cd ui/macos &amp;&amp; ./build-app.sh    <span class="c"># macOS app — no Xcod
     <h2>The same engine, in your terminal</h2>
     <p class="section-intro">
       Connections are named <strong>profiles</strong>. A password in a connection URL is moved to the OS keychain
-      on import — profiles store only a reference to it, never the secret.
+      on import. Profiles store only a reference to it, never the secret.
     </p>
     <div class="step">
       <div class="term">
@@ -452,7 +452,7 @@ id  | name  | note
 <span class="p">$</span> datagrep query --profile prod -f report.sql --format json | jq '.[].email'</code></pre>
       </div>
     </div>
-    <p><code>NULL</code> (row 1) renders differently from an empty string (row 2) — the same three-way distinction the app’s grid makes.</p>
+    <p><code>NULL</code> (row 1) renders differently from an empty string (row 2), the same three-way distinction the app’s grid makes.</p>
     <dl class="cmds">
       <dt>query</dt><dd>run statements and stream results in <code>table</code>, <code>csv</code>, <code>tsv</code>, <code>json</code>, <code>ndjson</code> formats</dd>
       <dt>export</dt><dd>write a full result set to a file</dd>
@@ -465,7 +465,7 @@ id  | name  | note
 
     <h3 id="directives">Block directives</h3>
     <p class="section-intro">
-      Any statement can carry per-block settings as plain comments — they travel with the query text,
+      Any statement can carry per-block settings as plain comments. They travel with the query text,
       so they survive copy-paste and version control. The status bar shows what’s in effect.
     </p>
     <div class="step">
@@ -478,7 +478,7 @@ id  | name  | note
 SELECT * FROM events;</code></pre>
       </div>
     </div>
-    <p class="foot">In the app, <kbd>&#8984;&#8629;</kbd> runs the statement under the caret — never the whole buffer by accident.</p>
+    <p class="foot">In the app, <kbd>&#8984;&#8629;</kbd> runs the statement under the caret, never the whole buffer by accident.</p>
   </div>
 </section>
 
@@ -494,15 +494,15 @@ SELECT * FROM events;</code></pre>
     <div class="prose">
       <p>
         <strong>Results stream.</strong> The driver, a bounded channel, and the result store form a pipeline in which
-        nothing runs more than two chunks ahead. When the UI stops consuming — you stop scrolling — the driver stops
+        nothing runs more than two chunks ahead. When the UI stops consuming (you stop scrolling), the driver stops
         reading its socket, the TCP window closes, and <em>the server stops producing</em>. Backpressure reaches all the
         way to the database, end to end. That is why memory stays flat at 174&nbsp;MB through a million-row result: the
         rows you aren’t looking at simply never exist on your machine. A row-number gutter keeps your place in the
-        stream, and when a result stops at the 500,000-row cap the grid says so in words — <em>“stopped at the
-        500,000-row limit — result incomplete”</em> — rather than showing a count that looks final.
+        stream, and when a result stops at the 500,000-row cap the grid says so in words, <em>“stopped at the
+        500,000-row limit: result incomplete”</em>, rather than showing a count that looks final.
       </p>
       <p>
-        <strong>Schema browsing is lazy.</strong> Expanding a tree level costs one cheap query for that level — connecting
+        <strong>Schema browsing is lazy.</strong> Expanding a tree level costs one cheap query for that level. Connecting
         never crawls the catalog. That is the whole trick behind connecting to a 100,000-relation schema in 7–29&nbsp;ms,
         and it deliberately avoids the failure mode our competitor study documents in other tools: eager, blocking,
         whole-catalog work that locks up the app at real-world scale.
@@ -522,29 +522,29 @@ SELECT * FROM events;</code></pre>
 <section id="security">
   <div class="wrap">
     <p class="kicker">Security</p>
-    <h2>What’s defended — and what isn’t</h2>
+    <h2>What’s defended, and what isn’t</h2>
     <p class="section-intro">
       A database client holds live credentials, opens connections to production systems, and renders
       whatever those systems send back. So datagrep has a written
       <a href="https://github.com/chud-lori/datagrep/blob/main/SECURITY.md">threat model</a> that treats
-      three inputs as attacker-controlled — the server, the connection URL, and an imported profile
+      three inputs as attacker-controlled: the server, the connection URL, and an imported profile
       bundle. The claims below are the checkable kind: each one points at the code or policy file
       that makes it true.
     </p>
     <div class="card-grid">
       <div class="card">
         <h3>Secrets live in the OS keychain</h3>
-        <p>A password never lands in the profile store — the profile keeps only a <code>keychain:</code>
+        <p>A password never lands in the profile store. The profile keeps only a <code>keychain:</code>
         reference, and the exported profile format has no field capable of holding a secret, so exports
         are safe to commit <em>structurally</em>, not by a filter someone has to remember to run.
-        DataGrip gets this right too; DBeaver’s default credentials file misses the bar — it is
+        DataGrip gets this right too; DBeaver’s default credentials file misses the bar: it is
         encrypted with a static, publicly known key
         (<a href="https://github.com/dbeaver/dbeaver/issues/6991">dbeaver#6991</a>).</p>
       </div>
       <div class="card">
         <h3>The supply chain is gated, not trusted</h3>
         <p><code>cargo audit</code> and <code>cargo deny</code> run on every pull request, and weekly
-        against the unchanged tree — so an advisory filed against a lockfile nobody touched still goes
+        against the unchanged tree, so an advisory filed against a lockfile nobody touched still goes
         red on Monday morning. Advisories fail the build whether or not a fix exists, licences are
         policed, and <code>native-tls</code>&#8202;/&#8202;<code>openssl</code> are banned by name so a
         second TLS stack cannot arrive as someone’s transitive default. The policy is a readable file:
@@ -553,9 +553,9 @@ SELECT * FROM events;</code></pre>
       <div class="card">
         <h3>Hostile input is assumed, and tested</h3>
         <p>Every FFI entry point wraps its body in
-        <a href="https://github.com/chud-lori/datagrep/blob/main/crates/datagrep-ffi/src/ffi_util.rs"><code>catch_unwind</code></a>
-        — a Rust panic unwinding across the C ABI is undefined behaviour, so that wrapper is
-        load-bearing, not defensive style — and every entry point has hostile-input tests. The driver
+        <a href="https://github.com/chud-lori/datagrep/blob/main/crates/datagrep-ffi/src/ffi_util.rs"><code>catch_unwind</code></a>.
+        A Rust panic unwinding across the C ABI is undefined behaviour, so that wrapper is
+        load-bearing, not defensive style. Every entry point has hostile-input tests. The driver
         panics found reachable from a malicious connection URL or server response were fixed, with
         tests pinning each one. The protocol decoders are not fuzzed yet, and SECURITY.md says so
         rather than rounding up.</p>
@@ -566,7 +566,7 @@ SELECT * FROM events;</code></pre>
         file or password (kept in the keychain); the database host and port are then dialled from the SSH host.
         SSH tunnels run in-process, with no listening port on your machine. Host keys are pinned on
         first use, and the trust prompt is built so a dropped or unanswered prompt counts as
-        <em>reject</em> — never silent acceptance. And the read-only badge <a href="#why">above</a>
+        <em>reject</em>, never silent acceptance. And the read-only badge <a href="#why">above</a>
         already told you the same kind of truth: it reports whether the server enforces the promise, or
         only datagrep does.</p>
       </div>
@@ -582,13 +582,13 @@ SELECT * FROM events;</code></pre>
       <code>exec:</code> command. Import refuses one unless you pass <code>--trust-secret-refs</code>, so
       treat a bundle you did not write exactly as you would treat a shell script from the same source: read it first.</li>
       <li><strong>No external audit, one maintainer, ad-hoc code signing.</strong> datagrep is pre-1.0
-      and not notarized — this page says so rather than implying otherwise.</li>
+      and not notarized, and this page says so rather than implying otherwise.</li>
     </ul>
     <p class="foot">
       The full threat model, what “out of scope” means here, and the coordinated-disclosure process are in
       <a href="https://github.com/chud-lori/datagrep/blob/main/SECURITY.md">SECURITY.md</a>. Found something?
       Use <a href="https://github.com/chud-lori/datagrep/security/advisories/new">private vulnerability
-      reporting</a> — a human reads it within three business days.
+      reporting</a>. A human reads it within three business days.
     </p>
   </div>
 </section>
@@ -608,7 +608,7 @@ SELECT * FROM events;</code></pre>
     </ul>
     <p class="foot">
       Something else missing, or broken?
-      <a href="https://github.com/chud-lori/datagrep/issues">File an issue</a> — engineering notes, test reports, and the
+      <a href="https://github.com/chud-lori/datagrep/issues">File an issue</a>. Engineering notes, test reports, and the
       full competitor study live in <a href="https://github.com/chud-lori/datagrep/tree/main/notes">notes/</a>.
     </p>
   </div>
@@ -618,7 +618,7 @@ SELECT * FROM events;</code></pre>
 
 <footer class="site-footer">
   <div class="wrap">
-    <p>datagrep — a lightweight database client for SQL and NoSQL. Free and open source.</p>
+    <p>datagrep: a lightweight database client for SQL and NoSQL. Free and open source.</p>
     <nav class="footer-links" aria-label="Footer">
       <a href="https://github.com/chud-lori/datagrep">GitHub</a>
       <a href="https://github.com/chud-lori/datagrep/issues">Issues</a>

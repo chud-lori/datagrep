@@ -11,7 +11,7 @@ useful thing you can do is make your change easy to verify.
 
 That is the whole contract. It runs `cargo fmt --check`, `cargo clippy` with
 warnings denied, the workspace tests, `cargo audit` + `cargo deny`, the
-anti-pattern greps, and the size/crate-count budgets — and it is the **same
+anti-pattern greps, and the size/crate-count budgets, and it is the **same
 script CI runs**, so "green locally" and "green in CI" mean the same thing.
 
 It must end with the literal line:
@@ -33,7 +33,7 @@ backend, which opens fine and cannot connect to anything.
 
 > [!NOTE]
 > Local `clippy` is often older than CI's, so CI can fail on lints your machine
-> never reports. If that happens it is not a flake — read the CI log and fix the
+> never reports. If that happens it is not a flake: read the CI log and fix the
 > lint. Note that clippy stops at the first failing crates, so its output is
 > never a complete list of violations.
 
@@ -41,7 +41,7 @@ backend, which opens fine and cannot connect to anything.
 
 `cargo test --workspace` runs everything that needs no live database. The
 per-engine suites sit behind `#[ignore]` and `DATAGREP_TEST_*` environment
-variables — see [`notes/testing.md`](notes/testing.md).
+variables. See [`notes/testing.md`](notes/testing.md).
 
 Two rules that exist because breaking them cost real time:
 
@@ -59,7 +59,7 @@ These are enforced by greps in the gate, not just by convention:
 - Drivers never see Arrow or the UI.
 - `datagrep-core` never names a concrete driver.
 - `if driver_id == …` above `datagrep-api` is banned. Such a branch means a
-  capability flag is missing — add the flag.
+  capability flag is missing: add the flag.
 - `datagrep-api` keeps a tiny dependency list on purpose. Adding one is a
   decision, not a detail.
 
@@ -78,7 +78,7 @@ These are enforced by greps in the gate, not just by convention:
 
 ## Reporting bugs
 
-Include what you ran, what you expected, and what happened — and for UI bugs, a
+Include what you ran, what you expected, and what happened, and for UI bugs, a
 screenshot. The app prints `MEASURE cold start …` on stderr and can render its
 own window headlessly:
 
@@ -86,7 +86,7 @@ own window headlessly:
 ▶ datagrep.app/Contents/MacOS/datagrep --screenshot /tmp/shot.png 6 --quit-after-shot
 ```
 
-**Security issues do not go in the issue tracker** — see
+**Security issues do not go in the issue tracker**. See
 [SECURITY.md](SECURITY.md) for private reporting.
 
 ## Scope
@@ -96,5 +96,5 @@ fixes, performance work with a measurement attached.
 
 Please open an issue first for: anything that changes the `datagrep-api` seam,
 anything that adds a dependency to `datagrep-api`, and anything that trades
-memory for speed — the streaming design is the point of the project, and a
+memory for speed. The streaming design is the point of the project, and a
 million-row result must never become a million resident rows.
