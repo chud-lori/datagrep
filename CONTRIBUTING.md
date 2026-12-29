@@ -72,6 +72,9 @@ These are enforced by greps in the gate, not just by convention:
   commit are hard to review and harder to revert.
 - If you change something a user can see, say how you checked it. "Builds" is
   not the same as "I looked at it".
+- If you ship, remove or change a feature or an engine, update `README.md` and
+  `docs/index.html` in the same pull request, and re-read both before tagging a
+  release. Their feature lists, engine tables and "not yet" lists drift otherwise.
 
 ## Reporting bugs
 
