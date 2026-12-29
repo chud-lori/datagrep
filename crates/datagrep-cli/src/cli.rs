@@ -230,6 +230,7 @@ pub enum ProfilesCommand {
         /// Also remove entries that are not in the file
         #[arg(long, group = "strategy")]
         replace: bool,
+        /// Accept exec: and env: secret refs in the file, which run a command or read the environment on connect
         #[arg(long)]
         trust_secret_refs: bool,
     },
