@@ -4,7 +4,7 @@ use datagrep_ffi::query::refuse_writes;
 
 fn tls_key(driver_id: &str) -> Option<(&'static str, ConfigValue)> {
     match driver_id {
-        "postgres" => Some(("tls", ConfigValue::Str("disable".to_string()))),
+        "postgres" | "mysql" => Some(("tls", ConfigValue::Str("disable".to_string()))),
         "redis" | "mongodb" | "elasticsearch" | "clickhouse" | "trino" | "cassandra" | "neo4j"
         | "etcd" => Some(("tls", ConfigValue::Bool(false))),
         _ => None,

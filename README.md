@@ -8,13 +8,13 @@
 
 Postgres, MySQL, SQLite, Redis, MongoDB, Elasticsearch and eight optional
 engines — SQL and documents as equals, not one bolted onto the other. A native macOS app and a CLI, both over
-one Rust engine. No Electron, no JVM. A native Linux app (Qt6/C++) over the same
-engine is in progress — see [`ui/linux`](ui/linux/).
+one Rust engine. No Electron, no JVM. Native Linux apps (Qt6 and GTK4) over the
+same engine ship as a preview, see [Linux app](#linux-app-preview).
 
 [![release](https://img.shields.io/github/v/release/chud-lori/datagrep?color=2E7D4F&label=release)](https://github.com/chud-lori/datagrep/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/chud-lori/datagrep/ci.yml?branch=main&label=CI)](https://github.com/chud-lori/datagrep/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-![platform](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey)
+![platform](https://img.shields.io/badge/platform-macOS%2014%2B%20%7C%20Linux%20preview-lightgrey)
 
 [Install](#install) · [Engines](#engines) · [In the app](#in-the-app) ·
 [CLI](#cli-quickstart) · [Security](#security) · [Contributing](#contributing)
@@ -63,10 +63,10 @@ that looks final.
 |---|:---:|:---:|---|
 | PostgreSQL | ✅ | ✅ | |
 | SQLite | ✅ | ✅ | |
-| MySQL / MariaDB | ✅ | — | |
-| MongoDB | ✅ | — | schema inferred from a sample, and labelled as such |
-| Redis | ✅ | — | scan-only enumeration; never `KEYS *` |
-| Elasticsearch | ✅ | — | |
+| MySQL / MariaDB | ✅ | ✅ | |
+| MongoDB | ✅ | ✅ | schema inferred from a sample, and labelled as such |
+| Redis | ✅ | ✅ | scan-only enumeration; never `KEYS *` |
+| Elasticsearch | ✅ | ✅ | |
 | Oracle | ✅ | ✅ | optional engine, in the app bundle |
 | ClickHouse | ✅ | ✅ | optional engine, in the app bundle |
 | Trino | ✅ | ✅ | optional engine, in the app bundle |
@@ -75,10 +75,6 @@ that looks final.
 | etcd | ✅ | ✅ | optional engine, in the app bundle |
 | Snowflake | ✅ | ✅ | optional engine, downloaded on demand |
 | BigQuery | ✅ | ✅ | optional engine, downloaded on demand |
-
-> [!NOTE]
-> The CLI registers PostgreSQL, SQLite and every optional engine. MySQL,
-> MongoDB, Redis and Elasticsearch are reachable from the app only.
 
 ### Installing an optional engine
 
@@ -96,7 +92,8 @@ install time.
 
 Each [release](https://github.com/chud-lori/datagrep/releases) ships
 `datagrep-macos.dmg` — open it and drag `datagrep.app` onto the Applications
-shortcut.
+shortcut. The app is built for Apple silicon only. On an Intel Mac, install the
+CLI with the script below or build the app from source.
 
 > [!WARNING]
 > **First launch from the DMG shows a scary warning.** datagrep is not notarized
@@ -125,6 +122,21 @@ quarantined and the warning above never appears.
 
 The app checks for a newer release once per launch and only notifies you — it
 never downloads or installs anything on its own, and the check can be turned off.
+
+### Linux app (preview)
+
+Each [release](https://github.com/chud-lori/datagrep/releases) also attaches the
+Linux apps, x86_64 only. They are a preview until the desktop testing in
+[#47](https://github.com/chud-lori/datagrep/issues/47) is done.
+
+| Download | What it holds |
+|---|---|
+| `datagrep-<version>-x86_64.AppImage` | the Qt app; `chmod +x` it and run it |
+| `datagrep_<version>_amd64.deb`, `datagrep-<version>-1.x86_64.rpm` | the Qt app as a system package |
+| `datagrep-gtk4.flatpak` | the GTK4 app: `flatpak install ./datagrep-gtk4.flatpak` |
+
+`SHA256SUMS` covers these too. The CLI is a separate install (the script above);
+`install.sh --app` installs the macOS app only.
 
 ## Uninstall
 
@@ -180,8 +192,8 @@ Editors belong to a connection: each one keeps its own tabs, and closing a tab
 with unsaved SQL asks first. Quitting never does, because the session comes back
 exactly as you left it.
 
-⌘Y opens the query history, searchable, over the same store the CLI's `history`
-command reads. The grid has a row-number gutter, and a result that stops at the
+⌘Y opens the query history, searchable. The app keeps it in its own folder, apart
+from the history the CLI's `history` command reads. The grid has a row-number gutter, and a result that stops at the
 500,000-row cap says "stopped at the 500,000-row limit — result incomplete"
 rather than showing a count that looks final.
 
@@ -238,6 +250,11 @@ Commands: `query`, `export`, `profiles`, `catalog`, `history`, `doctor`,
 `engines`.
 A password in a connection URL is moved to the OS keychain on import; profiles
 store only a reference to it.
+
+On macOS the CLI opens the app's connections when it has no store of its own in
+`~/.config/datagrep`, so a connection saved in the app works from the terminal
+and one added with `datagrep profiles add` shows up in the app. `datagrep doctor`
+prints which store is in use.
 
 ## Block directives
 
