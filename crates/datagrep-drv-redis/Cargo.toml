@@ -16,7 +16,16 @@ datagrep-lang = { path = "../datagrep-lang" }
 # Async client. `connection-manager` gives a cloneable, auto-reconnecting
 # handle so `RedisConnection` can be `Send + Sync` without an internal mutex
 # around the socket; `tokio-comp` selects the tokio runtime backend.
-redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
+# `tokio-rustls-comp` and `tls-rustls-webpki-roots` give verified TLS on rustls with the
+# bundled Mozilla roots; `tls-rustls-insecure` stays off so no unverified mode exists.
+redis = { version = "1", features = [
+    "tokio-comp",
+    "connection-manager",
+    "tokio-rustls-comp",
+    "tls-rustls-webpki-roots",
+] }
+# Named only to select ring, the workspace's one provider; redis builds rustls with no provider of its own.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 futures-util = "0.3"
@@ -30,4 +39,4 @@ async-trait = { workspace = true }
 bytes = { workspace = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }

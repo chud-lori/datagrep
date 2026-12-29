@@ -96,27 +96,12 @@ fn an_explicit_tls_request_is_never_silently_downgraded() {
 
 #[test]
 fn a_driver_without_tls_refuses_rather_than_connecting_in_the_clear() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-
-    let (id, url) = ("redis", "rediss://127.0.0.1:1");
-    let config = parse(id, url).unwrap_or_else(|e| panic!("{id}: {e}"));
-    let driver = driver_for(id).expect("registered");
-    let resolved = datagrep_api::config::ResolvedConfig::without_secrets(config);
-    let err = rt
-        .block_on(driver.connect(&resolved, datagrep_api::driver::ConnectCtx::default()))
-        .err()
-        .unwrap_or_else(|| panic!("{id}: a TLS URL must not connect at all here"));
-    let text = err.to_string().to_lowercase();
+    // Oracle is the one engine with no TLS yet; it refuses at parse time, before any dial.
+    let (id, url) = ("oracle", "oracle://u:p@127.0.0.1:1/db?tls=true");
+    let err = parse(id, url).expect_err("a TLS URL must not parse for an engine without TLS");
     assert!(
-        text.contains("tls"),
+        err.to_lowercase().contains("tls"),
         "{id}: the refusal must name TLS so the user knows why, got {err}"
-    );
-    assert!(
-        !text.contains("refused") && !text.contains("timed out"),
-        "{id}: the driver dialled before refusing the TLS request: {err}"
     );
 }
 
