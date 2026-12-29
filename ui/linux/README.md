@@ -1,9 +1,9 @@
-# datagrep — Linux UI (Qt6 / C++)
+# datagrep: Linux UI (Qt6 / C++)
 
 A native Linux front-end for datagrep, built with Qt6 Widgets and C++17. It is a
 peer of the macOS app in `ui/macos`: both are thin CoreApi clients that link the
 same Rust engine through the frozen C ABI in
-`crates/datagrep-ffi/include/datagrep.h`. **No business logic lives in the UI** —
+`crates/datagrep-ffi/include/datagrep.h`. **No business logic lives in the UI**:
 every query, schema walk and profile edit is a call into the engine, which runs
 on its own tokio runtime thread.
 
@@ -48,7 +48,7 @@ D-Bus IPC. At runtime you need `libdbus-1-3` and a Secret Service provider
 
 ### Why the static archive needs extra `-l` flags
 
-A Rust `staticlib` bundles only Rust code — its **native** dependencies are not
+A Rust `staticlib` bundles only Rust code. Its **native** dependencies are not
 inside `libdatagrep_ffi.a` and must be named on the final link line. The
 `CMakeLists.txt` links the always-present set (`pthread`, `dl`, `m`, `dbus-1`).
 If a link error names another library (e.g. `-lz` from flate2 in the Mongo/ES
@@ -98,7 +98,7 @@ windowed row API. It never materialises a whole result:
 | `columnCount()`  | `columns` length from `datagrep_query_status_json`        |
 | `data()`         | `datagrep_query_rows` (via a ≤4-page LRU) + `datagrep_rows_cell` / `datagrep_rows_cell_kind` for the addressed cell only |
 | `headerData(H)`  | column name/type from `datagrep_query_status_json`        |
-| `headerData(V)`  | the 1-based row number — `section + 1` (see copy-safety)  |
+| `headerData(V)`  | the 1-based row number, `section + 1` (see copy-safety)   |
 | `canFetchMore()` | `exposed < rows_loaded`, or the query is still streaming  |
 | `fetchMore()`    | re-read `datagrep_query_status_json`, then `beginInsertRows`/`endInsertRows` |
 
@@ -107,7 +107,7 @@ evicted window's `datagrep_rows_free` runs immediately (RAII). A result of a
 million rows therefore costs a few kilobytes of resident cells. The progress
 callback (`datagrep_query_on_progress`) fires on a **background tokio thread**;
 the model marshals it onto the GUI thread with a coalesced, queued signal before
-touching any state — it never touches Qt objects from the foreign thread.
+touching any state. It never touches Qt objects from the foreign thread.
 
 Cell text from `datagrep_rows_cell` is a **borrowed, non-NUL-terminated**
 `const char*`; it is copied out by `(ptr, len)` and **never** freed. Every owned
@@ -126,7 +126,7 @@ carefully:
 
 1. Qt ships **no** built-in Ctrl+C for item views. Copy is implemented once, in
    `ResultTableView::copySelection()`, and it serialises
-   `selectionModel()->selectedIndexes()` — nothing else.
+   `selectionModel()->selectedIndexes()` and nothing else.
 2. `selectedIndexes()` contains only `QModelIndex` values, i.e. **model cells**.
    A vertical-header value is not a `QModelIndex` and can never be a member of
    that list.
@@ -164,20 +164,20 @@ and which concrete highlighter colours the text is decided at configure time:
 ## Packaging
 
 `.deb`, `.rpm` and AppImage are built from the binary the CMake build already
-produces — this `CMakeLists.txt` deliberately has **no** `install()`/CPack
+produces. This `CMakeLists.txt` deliberately has **no** `install()`/CPack
 wiring, so packaging consumes the build's output rather than re-plumbing it:
 
 - `packaging/build-packages.sh` stages an FHS tree (binary, `.desktop`, hicolor
   icons) and runs `fpm -s dir` once per format, with per-distro runtime
   dependencies (Qt6 base, `libdbus-1-3`, zlib). A Secret Service *provider*
-  (GNOME Keyring / KWallet) is a `.deb` `Recommends`, never a hard dependency —
-  it is a host service no package can supply.
+  (GNOME Keyring / KWallet) is a `.deb` `Recommends`, never a hard dependency,
+  because it is a host service no package can supply.
 - `packaging/build-appimage.sh` drives `linuxdeploy` + `linuxdeploy-plugin-qt`
   (`QMAKE` pointed at `qmake6`, since bare `qmake` on Debian is Qt5 or absent)
   to bundle the Qt runtime and platform plugins into one portable
   `datagrep-<version>-x86_64.AppImage`.
 - `.github/workflows/linux-package.yml` runs the same build as `linux-qt.yml`
-  and then both scripts — on `v*` tags and manual dispatch only, because
+  and then both scripts, on `v*` tags and manual dispatch only, because
   compile verification is `linux-qt.yml`'s job on every push.
 
 See `packaging/README.md` for per-distro dependency reasoning and how to run
@@ -187,7 +187,7 @@ the scripts locally. None of this changes the engine or the ABI.
 
 This is the foundation of the Linux UI (issue #4). It is authored and statically
 verified against `crates/datagrep-ffi/include/datagrep.h` on a machine without
-Qt6, and compiled and linked clean by `linux-qt.yml` on every push — CI is the
+Qt6, and compiled and linked clean by `linux-qt.yml` on every push. CI is the
 build verification. What CI cannot prove is runtime behaviour: the app has not
 yet been exercised against a live database on a real Linux desktop, so first
 launch, Secret Service integration and grid feel remain to be confirmed there.

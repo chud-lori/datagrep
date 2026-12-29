@@ -1,15 +1,15 @@
-# datagrep — Flatpak (GTK4 UI, issue #36)
+# datagrep: Flatpak (GTK4 UI, issue #36)
 
 Packages the GTK4/libadwaita frontend on `org.gnome.Platform//50`
 (libadwaita 1.9, GTK 4.20). This exists because the recommended window
 composition needs libadwaita ≥ 1.7 and the Ubuntu 22.04 packaging floor ships
-1.1 — the Flatpak runtime lifts that floor and makes gsettings schemas a
+1.1. The Flatpak runtime lifts that floor and makes gsettings schemas a
 two-line install instead of the AppImage contortion. The Qt UI's
 AppImage/.deb/.rpm route (`packaging/README.md`) is untouched.
 
 The manifest builds two cargo workspaces: the root one for `datagrep-cli`,
-installed as `/app/bin/datagrep-cli`, and `ui/gtk4` — its own workspace, which
-links `datagrep-ffi` and so compiles the full driver graph — installed as
+installed as `/app/bin/datagrep-cli`, and `ui/gtk4` (its own workspace, which
+links `datagrep-ffi` and so compiles the full driver graph), installed as
 `/app/bin/datagrep`, which is what `command:` and the `.desktop` `Exec` both
 name. `flatpak run io.github.chud_lori.datagrep` opens the GTK4 window;
 `flatpak run --command=datagrep-cli io.github.chud_lori.datagrep` gets the CLI.
@@ -41,7 +41,7 @@ flatpak-builder --run build-dir packaging/flatpak/io.github.chud_lori.datagrep.y
 ```
 
 `cargo --offline` inside the sandbox resolves against the crates that
-flatpak-builder pre-downloaded from `cargo-sources.json` — regenerate it after
+flatpak-builder pre-downloaded from `cargo-sources.json`, so regenerate it after
 any `Cargo.lock` change.
 
 ## Engine sidecars (Go)
