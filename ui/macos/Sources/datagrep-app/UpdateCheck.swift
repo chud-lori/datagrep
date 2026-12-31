@@ -41,7 +41,7 @@ final class UpdateCheck: ObservableObject {
 
     static let manifestURL = URL(string: "https://chud-lori.github.io/datagrep/latest.json")!
 
-    static let fallbackVersion = "0.5.4"
+    static let fallbackVersion = "0.6.0"
 
     @Published private(set) var available: UpdateManifest?
 

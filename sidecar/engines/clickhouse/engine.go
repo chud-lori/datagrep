@@ -19,7 +19,7 @@ import (
 	"github.com/chud-lori/datagrep/sidecar/common/wire"
 )
 
-const version = "0.5.4"
+const version = "0.6.0"
 
 // ClickHouse exception codes the parent sees as something other than a query error.
 const (
