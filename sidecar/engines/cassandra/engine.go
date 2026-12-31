@@ -19,7 +19,7 @@ import (
 	"github.com/chud-lori/datagrep/sidecar/common/wire"
 )
 
-const version = "0.1.0"
+const version = "0.6.0"
 
 // Below about 100 rows a page costs more round trips than it saves memory.
 const minPageRows = 100

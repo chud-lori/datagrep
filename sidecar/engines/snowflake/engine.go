@@ -20,7 +20,7 @@ import (
 	"github.com/chud-lori/datagrep/sidecar/common/wire"
 )
 
-const version = "0.5.4"
+const version = "0.6.0"
 
 // The name the engine's TLS settings are registered under with the driver.
 const tlsName = "datagrep"

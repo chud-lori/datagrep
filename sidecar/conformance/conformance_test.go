@@ -75,9 +75,9 @@ func TestFrames(t *testing.T) {
 	three := uint64(3)
 	pos := uint32(14)
 	encoded := map[string]any{
-		"hello": wire.HelloReply{Protocol: 1, Engine: "oracle", EngineVersion: "0.5.4",
+		"hello": wire.HelloReply{Protocol: 1, Engine: "oracle", EngineVersion: "0.6.0",
 			Language: wire.LanguageUnclassified, Caps: wire.CapServerCancel | wire.CapSchemaDeclared | wire.CapPositionalParams},
-		"hello_trino": wire.HelloReply{Protocol: 1, Engine: "trino", EngineVersion: "0.5.4", Language: wire.LanguageTrino,
+		"hello_trino": wire.HelloReply{Protocol: 1, Engine: "trino", EngineVersion: "0.6.0", Language: wire.LanguageTrino,
 			Caps: wire.CapTransactions | wire.CapServerCancel | wire.CapSchemaDeclared | wire.CapReadOnlySession | wire.CapPositionalParams},
 		"begin":         wire.BeginParams{Conn: 3, ReadOnly: true, Isolation: str("serializable")},
 		"begin_default": wire.BeginParams{Conn: 3},
