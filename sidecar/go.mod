@@ -7,7 +7,7 @@ toolchain go1.27.5
 require (
 	cloud.google.com/go v0.123.0
 	cloud.google.com/go/bigquery v1.87.0
-	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
+	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
 	github.com/apache/cassandra-gocql-driver/v2 v2.2.0
 	github.com/google/uuid v1.6.0
 	github.com/neo4j/neo4j-go-driver/v5 v5.28.7
